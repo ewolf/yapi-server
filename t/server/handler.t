@@ -1,0 +1,761 @@
+#!/usr/bin/env perl
+
+use strict;
+use warnings;
+use Test::More;
+use FindBin qw($Bin);
+use lib "$Bin/../../lib";
+
+use JSON::PP;
+
+#----------------------------------------------------------------------
+# This test file tests Handler.pm components in isolation
+# without loading the full module hierarchy
+#----------------------------------------------------------------------
+
+# First, prevent loading of real modules by setting up minimal stubs
+BEGIN {
+    # Create a minimal BaseObj mock before any modules load
+    package Yote::SQLObjectStore::BaseObj;
+    our %field_defaults;
+    sub new {
+        my ($class, %args) = @_;
+        my $self = bless { _id => $args{id} // ++$main::obj_counter, _data => {}, _store => $args{store} }, $class;
+        $self->{_data}{$_} = $args{$_} for keys %args;
+        return $self;
+    }
+    sub id { shift->{_id} }
+    sub store { shift->{_store} }
+    sub AUTOLOAD {
+        my $self = shift;
+        our $AUTOLOAD;
+        my ($method) = $AUTOLOAD =~ /::(\w+)$/;
+        return if $method eq 'DESTROY';
+
+        if ($method =~ /^get_(.+)$/) {
+            my $field = $1;
+            return $self->{_data}{$field};
+        }
+        elsif ($method =~ /^set_(.+)$/) {
+            my $field = $1;
+            $self->{_data}{$field} = shift;
+            return;
+        }
+        die "Unknown method: $method";
+    }
+    sub can {
+        my ($self, $method) = @_;
+        return 1 if $method =~ /^(get_|set_|id|store|new)/ || UNIVERSAL::can($self, $method);
+        return 0;
+    }
+    $INC{'Yote/SQLObjectStore/BaseObj.pm'} = 1;
+}
+
+our $obj_counter = 0;
+
+#----------------------------------------------------------------------
+# Create test helper - MockStore with all required methods
+#----------------------------------------------------------------------
+
+package MockStore;
+
+sub new {
+    my $class = shift;
+    return bless {
+        objects => {},
+        paths   => {},
+        root    => undef,
+        next_id => 1000,
+    }, $class;
+}
+
+sub fetch_root { shift->{root} }
+
+sub new_obj {
+    my ($self, $class, %args) = @_;
+    my $id = ++$self->{next_id};
+    $args{store} = $self;
+    $args{id} = $id;
+    my $obj = $class->new(%args);
+    $self->{objects}{$id} = $obj;
+    return $obj;
+}
+
+sub fetch {
+    my ($self, $id) = @_;
+    return $self->{objects}{$id};
+}
+
+sub fetch_path {
+    my ($self, @path) = @_;
+    my $key = join('/', @path);
+    return $self->{paths}{$key};
+}
+
+sub set_path {
+    my $self = shift;
+    my $val = pop;
+    my $key = join('/', @_);
+    $self->{paths}{$key} = $val;
+}
+
+sub del_path {
+    my $self = shift;
+    my $key = join('/', @_);
+    delete $self->{paths}{$key};
+}
+
+sub save { 1 }
+sub lock { 1 }
+sub unlock { 1 }
+
+#----------------------------------------------------------------------
+# Load the module under test
+#----------------------------------------------------------------------
+
+package main;
+
+# Now set up the remaining mock modules
+BEGIN {
+    package Yote::YapiServer::Session;
+    use base 'Yote::SQLObjectStore::BaseObj';
+
+    sub new {
+        my ($class, %args) = @_;
+        my $self = $class->SUPER::new(%args);
+        $self->{_data}{exposed_objs} //= {};
+        return $self;
+    }
+
+    sub get_exposed_objs { shift->{_data}{exposed_objs} }
+
+    sub expose_object {
+        my ($self, $obj) = @_;
+        return unless $obj && $obj->can('id');
+        $self->{_data}{exposed_objs}{$obj->id} = time();
+        return $obj->id;
+    }
+
+    sub can_access {
+        my ($self, $obj_or_id) = @_;
+        return 0 unless defined $obj_or_id;
+        my $id;
+        if (ref $obj_or_id) {
+            return 0 unless $obj_or_id->can('id');
+            $id = $obj_or_id->id;
+        } elsif ($obj_or_id =~ /^_obj_(\d+)$/) {
+            $id = $1;
+        } else {
+            $id = $obj_or_id;
+        }
+        return $self->{_data}{exposed_objs}{$id} ? 1 : 0;
+    }
+
+    sub is_expired { 0 }
+    sub touch { shift->{_data}{last_access} = time() }
+    sub generate_token { 'test_token_' . time() . '_' . int(rand(10000)) }
+    sub calculate_expiry { '2099-12-31' }
+
+    $INC{'Yote::YapiServer/Session.pm'} = 1;
+
+    package Yote::YapiServer::User;
+    use base 'Yote::SQLObjectStore::BaseObj';
+
+    sub verify_password {
+        my ($self, $pass) = @_;
+        return $pass eq ($self->{_data}{plain_password} // '');
+    }
+    sub set_password {
+        my ($self, $pass) = @_;
+        $self->{_data}{plain_password} = $pass;
+    }
+    sub to_client_hash {
+        my $self = shift;
+        return { _objId => '_obj_' . $self->id, _class => 'User', handle => $self->{_data}{handle} };
+    }
+    sub get_methods { return {} }
+    sub get_field_access { return { handle => { public => 1 } } }
+
+    $INC{'Yote::YapiServer/User.pm'} = 1;
+
+    package Yote::YapiServer::App::Base;
+    use base 'Yote::SQLObjectStore::BaseObj';
+
+    our %METHODS = ();
+    our %FIELD_ACCESS = ( app_name => { public => 1 } );
+    our %PUBLIC_VARS = ();
+
+    sub get_methods {
+        my $self = shift;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::METHODS"};
+    }
+
+    sub get_field_access {
+        my $self = shift;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::FIELD_ACCESS"};
+    }
+
+    sub get_public_vars {
+        my $self = shift;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::PUBLIC_VARS"};
+    }
+
+    sub authorize_method {
+        my ($self, $method, $session, $user) = @_;
+        my $methods = $self->get_methods;
+        return (0, "unknown method: $method") unless $methods->{$method};
+        return (1) if $methods->{$method}{public};
+        return (0, "authentication required") unless $session && $user;
+        return (0, "admin access required") if $methods->{$method}{admin_only} && !$user->{_data}{is_admin};
+        return (1);
+    }
+
+    sub authorize_object_method {
+        my ($class, $obj, $method, $session, $user) = @_;
+        return (0, "object not accessible") unless $session && $session->can_access($obj);
+        return $obj->authorize_method($method, $session, $user);
+    }
+
+    sub get_connect_info {
+        my ($self, $session, $user) = @_;
+        return {
+            app        => $self->{_data}{app_name},
+            _objId     => '_obj_' . $self->id,
+            methods    => [sort keys %{$self->get_methods}],
+            publicVars => $self->get_public_vars,
+        };
+    }
+
+    sub to_client_hash {
+        my ($self, $session) = @_;
+        $session->expose_object($self) if $session;
+        return { _objId => '_obj_' . $self->id, _class => 'App', app_name => $self->{_data}{app_name} };
+    }
+
+    $INC{'Yote::YapiServer/App/Base.pm'} = 1;
+
+    # Test app
+    package Yote::YapiServer::App::TestApp;
+    use base 'Yote::YapiServer::App::Base';
+
+    our %METHODS = (
+        hello  => { public => 1 },
+        secret => { auth => 1 },
+    );
+    our %PUBLIC_VARS = ( version => '1.0' );
+
+    sub hello {
+        my ($self, $args, $session) = @_;
+        return "Hello, " . ($args->{name} // 'World');
+    }
+
+    sub secret {
+        return "secret data";
+    }
+
+    # Main server
+    package Yote::YapiServer;
+    use base 'Yote::SQLObjectStore::BaseObj';
+
+    our %INSTALLED_APPS = ( testapp => 'Yote::YapiServer::App::TestApp' );
+    our %RATE_LIMITS = (
+        createUser => { per_ip => 5, window => 3600 },
+        login      => { per_ip => 10, window => 300 },
+        default    => { per_session => 100, window => 60 },
+    );
+
+    sub init {
+        my $self = shift;
+        $self->{_data}{apps} //= {};
+        return $self;
+    }
+
+    sub get_app {
+        my ($self, $name) = @_;
+        return $self->{_data}{apps}{$name};
+    }
+
+    sub validateToken {
+        my ($self, $token) = @_;
+        return unless $token;
+        my $session = $self->store->fetch_path('sessions', $token);
+        return unless $session;
+        return if $session->is_expired;
+        $session->touch;
+        return $session;
+    }
+
+    sub login {
+        my ($self, $args, $context) = @_;
+        my $handle = $args->{handle} // $args->{email};
+        my $password = $args->{password};
+
+        return { ok => 0, error => "handle/email required" } unless $handle;
+        return { ok => 0, error => "password required" } unless $password;
+
+        my $user = $self->store->fetch_path('users', lc($handle));
+        return { ok => 0, error => "invalid credentials" } unless $user;
+        return { ok => 0, error => "invalid credentials" } unless $user->verify_password($password);
+
+        my $token = Yote::YapiServer::Session->generate_token();
+        my $session = $self->store->new_obj('Yote::YapiServer::Session', token => $token, user => $user);
+        $self->store->set_path('sessions', $token, $session);
+
+        return { ok => 1, token => $token, user => $user->to_client_hash };
+    }
+
+    sub logout {
+        my ($self, $args, $context) = @_;
+        my $session = $context->{session};
+        return { ok => 0, error => "not logged in" } unless $session;
+        $self->store->del_path('sessions', $session->{_data}{token});
+        return { ok => 1 };
+    }
+
+    sub createUser {
+        my ($self, $args, $context) = @_;
+        return { ok => 1, token => 'new_user_token', user => { handle => $args->{handle} } };
+    }
+
+    $INC{'Yote::YapiServer.pm'} = 1;
+}
+
+# Now load the actual Handler module
+use Yote::YapiServer::Handler;
+
+#----------------------------------------------------------------------
+# Test helpers
+#----------------------------------------------------------------------
+
+sub setup_store {
+    my $store = MockStore->new();
+    my $root = $store->new_obj('Yote::YapiServer');
+    $root->init;
+    $store->{root} = $root;
+
+    # Create test app
+    my $app = $store->new_obj('Yote::YapiServer::App::TestApp', app_name => 'testapp');
+    $root->{_data}{apps}{testapp} = $app;
+
+    return ($store, $root, $app);
+}
+
+#----------------------------------------------------------------------
+# Request parsing tests
+#----------------------------------------------------------------------
+
+subtest 'handle - invalid JSON' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => 'not json',
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/invalid JSON/, 'error mentions invalid JSON');
+};
+
+subtest 'handle - unknown action' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'unknown' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/unknown action/, 'error mentions unknown action');
+};
+
+#----------------------------------------------------------------------
+# Connect action tests
+#----------------------------------------------------------------------
+
+subtest 'handle - connect without app name' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'connect' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/app name required/, 'error mentions app name required');
+};
+
+subtest 'handle - connect with unknown app' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'connect', app => 'nonexistent' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/unknown app/, 'error mentions unknown app');
+};
+
+subtest 'handle - connect success' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'connect', app => 'testapp' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{app}{app}, 'testapp', 'app name in response');
+    ok(grep { $_ eq 'hello' } @{$data->{app}{methods}}, 'hello method in methods list');
+};
+
+#----------------------------------------------------------------------
+# Call action tests
+#----------------------------------------------------------------------
+
+subtest 'handle - call without target' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'call', method => 'hello' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/target required/, 'error mentions target required');
+};
+
+subtest 'handle - call without method' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({ action => 'call', target => 'testapp' }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/method required/, 'error mentions method required');
+};
+
+subtest 'handle - call public method on app' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => 'testapp',
+            method => 'hello',
+            args   => { name => 'Bob' },
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{result}, 'Hello, Bob', 'method result is correct');
+};
+
+subtest 'handle - call public method with default args' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => 'testapp',
+            method => 'hello',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{result}, 'Hello, World', 'default arg used');
+};
+
+subtest 'handle - call auth method without token' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => 'testapp',
+            method => 'secret',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/authentication required/, 'error mentions auth required');
+};
+
+subtest 'handle - call auth method with valid token' => sub {
+    my ($store, $root) = setup_store();
+
+    # Create a session with user
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'testuser');
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'valid_token', user => $user);
+    $store->set_path('sessions', 'valid_token', $session);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => 'testapp',
+            method => 'secret',
+            token  => 'valid_token',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{result}, 'secret data', 'auth method returned result');
+};
+
+subtest 'handle - call method on object by ID' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    # Create session and expose the app object
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'testuser');
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'obj_token', user => $user);
+    $session->expose_object($app);
+    $store->set_path('sessions', 'obj_token', $session);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => '_obj_' . $app->id,
+            method => 'hello',
+            args   => { name => 'Alice' },
+            token  => 'obj_token',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{result}, 'Hello, Alice', 'method called on object');
+};
+
+subtest 'handle - call on non-exposed object denied' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    # Create session but don't expose the object
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'testuser');
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'no_access_token', user => $user);
+    $store->set_path('sessions', 'no_access_token', $session);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => '_obj_' . $app->id,
+            method => 'hello',
+            token  => 'no_access_token',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'ok is 0');
+    like($data->{error}, qr/access denied/, 'error mentions access denied');
+};
+
+#----------------------------------------------------------------------
+# Argument validation tests
+#----------------------------------------------------------------------
+
+subtest 'validate_args - simple values unchanged' => sub {
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { name => 'test', count => 42 },
+        undef,
+        undef
+    );
+
+    ok($ok, 'validation succeeded');
+    is($result->{name}, 'test', 'string preserved');
+    is($result->{count}, 42, 'number preserved');
+};
+
+subtest 'validate_args - object ref without session denied' => sub {
+    my $store = MockStore->new();
+
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { item => '_obj_123' },
+        undef,
+        $store
+    );
+
+    ok(!$ok, 'validation failed');
+    like($result, qr/access denied/, 'error mentions access denied');
+};
+
+subtest 'validate_args - object ref with access allowed' => sub {
+    my ($store) = setup_store();
+    my $obj = $store->new_obj('Yote::YapiServer::App::TestApp', app_name => 'reftest');
+
+    my $session = $store->new_obj('Yote::YapiServer::Session');
+    $session->expose_object($obj);
+
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { item => '_obj_' . $obj->id },
+        $session,
+        $store
+    );
+
+    ok($ok, 'validation succeeded');
+    is($result->{item}->id, $obj->id, 'object reference resolved');
+};
+
+#----------------------------------------------------------------------
+# Rate limiting tests
+#----------------------------------------------------------------------
+
+subtest 'check_rate_limit - returns undef when not exceeded' => sub {
+    # Clear rate limits
+    %Yote::YapiServer::Handler::rate_limits = ();
+
+    my $result = Yote::YapiServer::Handler->check_rate_limit('default', '1.2.3.4', undef);
+    ok(!defined $result, 'returns undef (OK to proceed)');
+};
+
+subtest 'check_rate_limit - per_ip limiting' => sub {
+    %Yote::YapiServer::Handler::rate_limits = ();
+
+    for my $i (1..5) {
+        my $result = Yote::YapiServer::Handler->check_rate_limit('createUser', '5.6.7.8', undef);
+        ok(!defined $result, "request $i allowed");
+    }
+
+    # 6th request should be rate limited
+    my $result = Yote::YapiServer::Handler->check_rate_limit('createUser', '5.6.7.8', undef);
+    ok(defined $result, '6th request rate limited');
+    is($result->{ok}, 0, 'ok is 0');
+    like($result->{error}, qr/rate limit exceeded/, 'error mentions rate limit');
+};
+
+subtest 'check_rate_limit - different IPs tracked separately' => sub {
+    %Yote::YapiServer::Handler::rate_limits = ();
+
+    for (1..5) {
+        Yote::YapiServer::Handler->check_rate_limit('createUser', '10.0.0.1', undef);
+    }
+
+    # Different IP should not be rate limited
+    my $result = Yote::YapiServer::Handler->check_rate_limit('createUser', '10.0.0.2', undef);
+    ok(!defined $result, 'different IP not rate limited');
+};
+
+#----------------------------------------------------------------------
+# Response formatting tests
+#----------------------------------------------------------------------
+
+subtest 'success_response - encodes JSON' => sub {
+    my $response = Yote::YapiServer::Handler->success_response({ ok => 1, data => 'test' });
+
+    ok(defined $response, 'response is defined');
+    my $decoded = decode_json($response);
+    is($decoded->{ok}, 1, 'ok is 1');
+    is($decoded->{data}, 'test', 'data preserved');
+};
+
+subtest 'error_response - formats error' => sub {
+    my $response = Yote::YapiServer::Handler->error_response('something went wrong');
+
+    my $decoded = decode_json($response);
+    is($decoded->{ok}, 0, 'ok is 0');
+    is($decoded->{error}, 'something went wrong', 'error message preserved');
+};
+
+#----------------------------------------------------------------------
+# Login/logout action tests
+#----------------------------------------------------------------------
+
+subtest 'handle - login action success' => sub {
+    my ($store, $root) = setup_store();
+
+    # Create a user
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'loginuser');
+    $user->set_password('pass123');
+    $store->set_path('users', 'loginuser', $user);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'login',
+            args   => { handle => 'loginuser', password => 'pass123' },
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'login ok');
+    ok($data->{token}, 'token returned');
+};
+
+subtest 'handle - login with wrong password' => sub {
+    my ($store, $root) = setup_store();
+
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'wrongpassuser');
+    $user->set_password('correctpass');
+    $store->set_path('users', 'wrongpassuser', $user);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'login',
+            args   => { handle => 'wrongpassuser', password => 'wrongpass' },
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 0, 'login failed');
+    like($data->{error}, qr/invalid credentials/, 'error mentions credentials');
+};
+
+subtest 'handle - logout action' => sub {
+    my ($store, $root) = setup_store();
+
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'logout_token');
+    $store->set_path('sessions', 'logout_token', $session);
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'logout',
+            token  => 'logout_token',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'logout ok');
+};
+
+subtest 'handle - createUser action' => sub {
+    my ($store) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'createUser',
+            args   => { handle => 'newuser', email => 'new@test.com', password => 'password123' },
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'createUser ok');
+    ok($data->{token}, 'token returned');
+};
+
+done_testing();
