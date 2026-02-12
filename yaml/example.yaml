@@ -1,0 +1,121 @@
+type: app
+package: Yote::YapiServer::App::Example
+
+public_vars:
+  appName: Example App
+  appVersion: 1.0.0
+
+cols:
+  messages: '*ARRAY_*::Message'
+
+field_access:
+  messages:
+    auth: 1
+
+methods:
+  hello:
+    access: public
+    code: |
+      my ($self, $args, $session) = @_;
+      my $name = $args->{name} // 'World';
+      return "Hello, $name!";
+
+  getStats:
+    access: public
+    code: |
+      my ($self, $args, $session) = @_;
+      my $messages = $self->get_messages // [];
+      return {
+          messageCount => scalar(@$messages),
+          appVersion   => $PUBLIC_VARS{appVersion},
+      };
+
+  postMessage:
+    access: auth
+    code: |
+      my ($self, $args, $session) = @_;
+      my $user = $session->get_user;
+
+      my $text = $args->{text};
+      return { error => "text required" } unless $text;
+
+      my $store = $self->store;
+      my $message = $store->new_obj(
+          'Yote::YapiServer::App::Example::Message',
+          author => $user,
+          text   => $text,
+      );
+
+      my $messages = $self->get_messages;
+      push @$messages, $message;
+
+      return $message;  # Will be serialized with to_client_hash
+
+  getMessages:
+    access: auth
+    code: |
+      my ($self, $args, $session) = @_;
+      my $limit = $args->{limit} // 20;
+      my $offset = $args->{offset} // 0;
+
+      my $messages = $self->get_messages // [];
+      my $total = scalar(@$messages);
+
+      # Return slice
+      my $end = $offset + $limit - 1;
+      $end = $total - 1 if $end >= $total;
+
+      my @slice = @{$messages}[$offset..$end];
+
+      return {
+          messages => \@slice,
+          total    => $total,
+          limit    => $limit,
+          offset   => $offset,
+      };
+
+  clearMessages:
+    access: admin_only
+    code: |
+      my ($self, $args, $session) = @_;
+      @{$self->get_messages} = ();
+      return { cleared => 1 };
+
+objects:
+  Message:
+    cols:
+      author: '*Yote::YapiServer::User'
+      text: TEXT
+      created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+    field_access:
+      author: public
+      text: public
+      created: public
+
+    owner: author
+
+    to_client_hash: |
+      my ($self, $session, $viewer) = @_;
+
+      my %result = (
+          _objId  => "_obj_" . $self->id,
+          _class  => 'Message',
+          text    => $self->get_text,
+          created => $self->get_created,
+      );
+
+      # Include author info
+      my $author = $self->get_author;
+      if ($author) {
+          $result{author} = {
+              _objId => "_obj_" . $author->id,
+              _class => 'User',
+              handle => $author->get_handle,
+          };
+          $session->expose_object($author) if $session;
+      }
+
+      $session->expose_object($self) if $session;
+
+      return \%result;
