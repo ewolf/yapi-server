@@ -1,0 +1,283 @@
+package Yote::YapiServer;
+
+use strict;
+use warnings;
+use base 'Yote::SQLObjectStore::BaseObj';
+
+use Digest::MD5;
+use Time::Piece;
+
+use Yote::YapiServer::User;
+use Yote::YapiServer::Session;
+use Yote::YapiServer::App::Base;
+
+# Database column definitions
+our %cols = (
+    created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+    apps    => '*HASH<64>_*',   # app_name => App object
+);
+
+# Installed applications - add your apps here
+our %INSTALLED_APPS = (
+    example  => 'Yote::YapiServer::App::Example',
+);
+
+# Rate limiting configuration
+our %RATE_LIMITS = (
+    createUser => { per_ip => 5,  window => 3600 },   # 5 per hour
+    login      => { per_ip => 10, window => 300 },    # 10 per 5 min
+    default    => { per_session => 100, window => 60 }, # 100 per min
+);
+
+#----------------------------------------------------------------------
+# Initialization
+#----------------------------------------------------------------------
+
+sub installed_apps {
+    return \%INSTALLED_APPS;
+}
+
+sub init {
+    my ($self) = @_;
+    my $store = $self->store;
+    my $apps = $self->installed_apps;
+
+    # Initialize installed apps
+    for my $app_name (keys %$apps) {
+        unless ($store->fetch_path('app', $app_name)) {
+            my $app_class = $apps->{$app_name};
+            eval "require $app_class";
+            die "Failed to load $app_class: $@" if $@;
+
+            my $app = $store->new_obj($app_class, app_name => $app_name);
+            $self->get_apps->{$app_name} = $app;
+            $store->set_path('app', $app_name, $app);
+        }
+    }
+
+    $store->save;
+    return $self;
+}
+
+#----------------------------------------------------------------------
+# App access
+#----------------------------------------------------------------------
+
+sub get_app {
+    my ($self, $app_name) = @_;
+    return $self->store->fetch_path('app', $app_name);
+}
+
+sub list_apps {
+    my ($self) = @_;
+    return [ sort keys %{$self->installed_apps} ];
+}
+
+#----------------------------------------------------------------------
+# User management
+#----------------------------------------------------------------------
+
+sub createUser {
+    my ($self, $args, $context) = @_;
+    my $store = $self->store;
+
+    my $handle   = $args->{handle};
+    my $email    = $args->{email};
+    my $password = $args->{password};
+
+    # Validation
+    return 0, "handle required" unless $handle;
+    return 0, "password required" unless $password;
+    return 0, "password must be at least 8 characters"
+        if length($password) < 8;
+    return 0, "handle must be alphanumeric"
+        unless $handle =~ /^[a-zA-Z0-9_]+$/;
+    return 0, "invalid email format"
+        if $email && $email !~ /^[^@]+@[^@]+\.[^@]+$/;
+
+    # Lock for atomic check-and-create
+    $store->lock('/create_account');
+
+    eval {
+        # Check handle uniqueness
+        if ($store->fetch_path('users', lc($handle))) {
+            die "handle already taken\n";
+        }
+
+        # Check email uniqueness
+        if ($email && $store->fetch_path('users_by_email', lc($email))) {
+            die "email already registered\n";
+        }
+
+        # Create user
+        my $user = $store->new_obj('Yote::YapiServer::User',
+            handle => $handle,
+            email  => $email,
+        );
+        $user->set_password($password);
+
+        # Index user
+        $store->set_path('users', lc($handle), $user);
+        if ($email) {
+            $store->set_path('users_by_email', lc($email), $user);
+        }
+
+        $store->save;
+    };
+
+    $store->unlock('/create_account');
+
+    if ($@) {
+        chomp(my $error = $@);
+        return 0, $error;
+    }
+
+    # Auto-login after registration
+    return $self->login({
+        handle   => $handle,
+        password => $password,
+    }, $context);
+}
+
+sub login {
+    my ($self, $args, $context) = @_;
+    my $store = $self->store;
+
+    my $handle_or_email = $args->{handle} // $args->{email};
+    my $password = $args->{password};
+
+    return 0, "handle/email required" unless $handle_or_email;
+    return 0, "password required" unless $password;
+
+    # Look up user
+    my $user = $store->fetch_path('users', lc($handle_or_email))
+            // $store->fetch_path('users_by_email', lc($handle_or_email));
+
+    return 0, "invalid credentials" unless $user;
+    return 0, "invalid credentials"
+        unless $user->verify_password($password);
+
+    # Create session
+    my $token = Yote::YapiServer::Session->generate_token();
+    my $expires = Yote::YapiServer::Session->calculate_expiry();
+
+    my $session = $store->new_obj('Yote::YapiServer::Session',
+        token      => $token,
+        user       => $user,
+        expires    => $expires,
+        ip_address => $context->{ip_address},
+    );
+    $session->touch;
+
+    # Store session by token
+    $store->set_path('sessions', $token, $session);
+
+    # Update user last login
+    $user->set_last_login(localtime->strftime("%Y-%m-%d %H:%M:%S"));
+
+    $store->save;
+
+    # Expose user to session
+    $session->expose_object($user);
+
+    return 1, 
+        $user->to_client_hash($session, $user),
+        { token => $token };
+}
+
+sub logout {
+    my ($self, $args, $context) = @_;
+    my $store = $self->store;
+    my $session = $context->{session};
+
+    return 0, "not logged in" unless $session;
+
+    my $token = $session->get_token;
+    $store->del_path('sessions', $token);
+    $store->save;
+
+    return 1;
+}
+
+sub validateToken {
+    my ($self, $token) = @_;
+    return unless $token;
+
+    my $store = $self->store;
+    my $session = $store->fetch_path('sessions', $token);
+
+    return unless $session;
+    return if $session->is_expired;
+
+    $session->touch;
+    return $session;
+}
+
+#----------------------------------------------------------------------
+# Session cleanup
+#----------------------------------------------------------------------
+
+sub cleanup_expired_sessions {
+    my ($self) = @_;
+    my $store = $self->store;
+
+    # This would need implementation based on how sessions are indexed
+    # For now, sessions are checked on access via is_expired()
+
+    return 1;
+}
+
+1;
+
+__END__
+
+=head1 NAME
+
+Yote::YapiServer - Root handler for Spiderpup JSON API server
+
+=head1 DESCRIPTION
+
+The main entry point for the Spiderpup server-side framework. Handles:
+
+  - Application registration and initialization
+  - User account creation and management
+  - Session/token authentication
+  - Rate limiting coordination
+
+=head1 INSTALLED APPS
+
+Add applications to the %INSTALLED_APPS hash:
+
+    our %INSTALLED_APPS = (
+        example => 'Yote::YapiServer::App::Example',
+        myapp   => 'MyApp::Handler',
+    );
+
+=head1 METHODS
+
+=head2 init()
+
+Initializes the server, creating any apps that don't exist in the database.
+
+=head2 get_app($app_name)
+
+Returns the app object for the given name.
+
+=head2 createUser(\%args, \%context)
+
+Creates a new user account. Args: handle, email, password.
+
+=head2 login(\%args, \%context)
+
+Authenticates a user. Args: handle (or email), password.
+Returns token on success.
+
+=head2 logout(\%args, \%context)
+
+Ends the current session.
+
+=head2 validateToken($token)
+
+Validates a session token, returns session object or undef.
+
+=cut
