@@ -1,0 +1,692 @@
+# Yote::YapiServer Documentation & Design Spec
+
+This document serves as both **documentation** of the current implementation
+and a **design spec** for future YAML-to-Perl generation.
+
+================================================================================
+PART 1: CURRENT IMPLEMENTATION
+================================================================================
+
+## 1. Overview
+
+Yote::YapiServer is an RPC system that allows JavaScript clients to call methods
+on Perl objects running on the server. Key features:
+
+- **Object-oriented RPC**: Call methods on server-side objects from the browser
+- **Automatic proxy generation**: Client receives method stubs, no mirroring needed
+- **Capability-based security**: Clients can only access objects explicitly exposed
+- **Persistence**: Uses Yote::SQLObjectStore for object storage
+
+Dependencies:
+- Yote::SQLObjectStore - Object persistence layer
+- JSON::PP - Request/response serialization
+- Digest::MD5 - Token generation and password hashing
+
+
+## 2. Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│ CLIENT (Browser)                                                        │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  AppProvider                                                            │
+│    ├── connect(appName) ──────► app proxy with method stubs             │
+│    ├── login/logout                                                     │
+│    └── callMethod(target, method, args)                                 │
+│                                                                         │
+│  App Proxy                                                              │
+│    ├── publicVars (from server)                                         │
+│    └── method() ──────────────► callMethod(_obj_ID, methodName, args)   │
+│                                                                         │
+└──────────────────────────────────┬──────────────────────────────────────┘
+                                   │ POST /api
+                                   │ { action, target, method, args, token }
+                                   ▼
+┌──────────────────────────────────────────────────────────────────────────┐
+│ SERVER                                                                   │
+├──────────────────────────────────────────────────────────────────────────┤
+│                                                                          │
+│  apiserver.pl (entry point)                                              │
+│    └── Yote::YapiServer::Handler->handle(...)                           │
+│                                                                          │
+│  Handler.pm                                                              │
+│    ├── Parse JSON request                                                │
+│    ├── Validate token → get session                                      │
+│    ├── Rate limiting                                                     │
+│    ├── Route to action handler:                                          │
+│    │     connect  → handle_connect()                                     │
+│    │     call     → handle_call()                                        │
+│    │     login    → Yote::YapiServer->login()                           │
+│    │     logout   → Yote::YapiServer->logout()                          │
+│    ├── Authorize method access                                           │
+│    ├── Validate args (resolve _obj_IDs)                                  │
+│    ├── Call target method                                                │
+│    └── Serialize result (to_client_hash)                                 │
+│                                                                          │
+│  Yote::YapiServer.pm (root object)                                      │
+│    ├── %INSTALLED_APPS registry                                          │
+│    ├── User management (createUser, login, logout)                       │
+│    └── Session validation                                                │
+│                                                                          │
+│  App::Base.pm (base for all apps)                                        │
+│    ├── %METHODS - method access definitions                              │
+│    ├── %FIELD_ACCESS - field visibility rules                            │
+│    ├── %PUBLIC_VARS - vars sent on connect                               │
+│    ├── authorize_method() - permission checking                          │
+│    └── to_client_hash() - serialization with field filtering             │
+│                                                                          │
+│  App::ExquisiteCorpse.pm (example app)                                   │
+│    └── Collaborative storytelling game                                   │
+│                                                                          │
+└──────────────────────────────────────────────────────────────────────────┘
+```
+
+
+## 3. Request/Response Protocol
+
+### Request Format
+
+```json
+{
+  "action": "connect" | "call" | "login" | "createUser" | "logout",
+  "token": "session_token",         // optional, for authenticated requests
+  "app": "appName",                 // for connect
+  "target": "appName" | "_obj_123", // for call - app name or object ID
+  "method": "methodName",           // for call
+  "args": { ... }                   // method arguments
+}
+```
+
+### Response Format
+
+```json
+{
+  "ok": 1,                          // 1 = success, 0 = error
+  "error": "message",               // present when ok=0
+  "result": { ... },                // method return value
+  "updates": { "_obj_123": {...} }, // updates to cached objects
+  "token": "...",                   // for login - new session token
+  "user": { ... },                  // for login/connect - user object
+  "app": { ... }                    // for connect - app metadata
+}
+```
+
+### Connect Response (app metadata)
+
+```json
+{
+  "app": "corpse",
+  "_objId": "_obj_42",
+  "methods": ["startStory", "getCompletedStories", ...],
+  "publicVars": {
+    "appName": "Exquisite Corpse",
+    "appVersion": "1.0.0"
+  }
+}
+```
+
+### Object Serialization
+
+Objects are serialized with `to_client_hash()` which:
+1. Adds `_objId` and `_class` metadata
+2. Filters fields based on `%FIELD_ACCESS` rules
+3. Recursively serializes nested objects
+4. Registers object with session via `expose_object()`
+
+```json
+{
+  "_objId": "_obj_123",
+  "_class": "User",
+  "handle": "alice",
+  "email": "alice@example.com"   // only if owner or admin
+}
+```
+
+
+## 4. Authorization Model
+
+### Method-Level Access (%METHODS)
+
+Define which methods are callable and who can call them:
+
+```perl
+our %METHODS = (
+    getPublicData    => { public => 1 },     # Anyone, no auth needed
+    getUserData      => { auth => 1 },       # Logged-in users
+    updateProfile    => { owner_only => 1 }, # Owner of target object
+    adminDashboard   => { admin_only => 1 }, # Admins only
+);
+```
+
+Access levels (checked in this order):
+1. `public` - No authentication required
+2. `auth` - Requires valid session
+3. `owner_only` - Requires user.id == object.get_owner.id
+4. `admin_only` - Requires user.get_is_admin == true
+
+### Field-Level Access (%FIELD_ACCESS)
+
+Control what fields are visible in `to_client_hash()`:
+
+```perl
+our %FIELD_ACCESS = (
+    handle       => { public => 1 },      # Everyone sees this
+    email        => { owner_only => 1 },  # Only owner sees their email
+    enc_password => { never => 1 },       # Never sent to client
+    status       => { admin_only => 1 },  # Only admins see this
+);
+```
+
+### Capability Model (Object Exposure)
+
+The session tracks which objects a client can access:
+
+```
+Session
+  └── exposed_objs: { obj_id => timestamp, ... }
+```
+
+Flow:
+1. Server returns object via `to_client_hash()` → calls `$session->expose_object($obj)`
+2. Client receives `_objId` (e.g., `"_obj_123"`)
+3. Client calls method on that object: `target: "_obj_123"`
+4. Handler checks: `$session->can_access($obj_id)` → allows or denies
+
+This prevents clients from accessing arbitrary objects by guessing IDs.
+
+
+## 5. Core Components
+
+### Yote::YapiServer.pm
+
+Root object and entry point. Responsibilities:
+- Initialize installed apps from `%INSTALLED_APPS`
+- User management: `createUser()`, `login()`, `logout()`
+- Token validation: `validateToken()`
+- Rate limit configuration: `%RATE_LIMITS`
+
+```perl
+our %INSTALLED_APPS = (
+    example  => 'Yote::YapiServer::App::Example',
+    corpse   => 'Yote::YapiServer::App::ExquisiteCorpse',
+);
+
+our %RATE_LIMITS = (
+    createUser => { per_ip => 5,  window => 3600 },   # 5/hour
+    login      => { per_ip => 10, window => 300 },    # 10/5min
+    default    => { per_session => 100, window => 60 }, # 100/min
+);
+```
+
+### Handler.pm
+
+Request dispatch and processing:
+- Parse JSON request
+- Validate session token
+- Rate limiting enforcement
+- Route to action handlers (connect, call, login, etc.)
+- Argument validation (resolve `_obj_ID` references to actual objects)
+- Method authorization
+- Result serialization
+
+### Session.pm
+
+Session management with capability tracking:
+
+```perl
+our %cols = (
+    token        => 'VARCHAR(256)',
+    user         => '*Yote::YapiServer::User',
+    expires      => 'DATE',
+    exposed_objs => '*HASH<64>_INT',  # object_id => timestamp
+);
+```
+
+Key methods:
+- `generate_token()` - Creates cryptographically random token
+- `expose_object($obj)` - Grant client access to object
+- `can_access($obj_or_id)` - Check if object is accessible
+- `is_expired()` - Check if session has expired
+- `touch()` - Update last_access timestamp
+
+Token format: `{random32}_{timestamp}_{signature8}`
+
+### User.pm
+
+User account model with field visibility:
+
+```perl
+our %cols = (
+    handle       => 'VARCHAR(125)',
+    email        => 'VARCHAR(125)',
+    enc_password => 'VARCHAR(256)',
+    is_admin     => 'TINYINT DEFAULT 0',
+    details      => '*HASH<125>_Text',
+);
+
+our %FIELD_ACCESS = (
+    handle       => { public => 1 },
+    email        => { owner_only => 1 },
+    enc_password => { never => 1 },
+    is_admin     => { public => 1 },
+);
+```
+
+### App::Base.pm
+
+Base class for all applications. Provides:
+- Class data accessors: `get_methods()`, `get_field_access()`, `get_public_vars()`
+- Method authorization: `authorize_method()`, `authorize_object_method()`
+- Serialization: `to_client_hash()`, `_serialize_value()`
+- Connection metadata: `get_connect_info()`
+
+
+## 6. Creating Apps
+
+### Step 1: Create App Class
+
+```perl
+package Yote::YapiServer::App::MyApp;
+
+use strict;
+use warnings;
+use base 'Yote::YapiServer::App::Base';
+
+# Database columns (inherits base cols)
+our %cols = (
+    %Yote::YapiServer::App::Base::cols,
+    items => '*ARRAY_*Yote::YapiServer::App::MyApp::Item',
+);
+
+# Method access control
+our %METHODS = (
+    # Public - no auth required
+    getPublicItems => { public => 1 },
+
+    # Authenticated users only
+    createItem     => { auth => 1 },
+    getMyItems     => { auth => 1 },
+
+    # Admin only
+    deleteAllItems => { admin_only => 1 },
+);
+
+# Fields visible in to_client_hash()
+our %FIELD_ACCESS = (
+    %Yote::YapiServer::App::Base::FIELD_ACCESS,
+    items => { admin_only => 1 },
+);
+
+# Sent to client on connect
+our %PUBLIC_VARS = (
+    appName    => 'My App',
+    appVersion => '1.0.0',
+);
+
+#----------------------------------------------------------------------
+# Public methods
+#----------------------------------------------------------------------
+
+sub getPublicItems {
+    my ($self, $args, $session) = @_;
+    # $args - hash of arguments from client
+    # $session - current session (may be undef for public methods)
+    return $self->get_items;
+}
+
+#----------------------------------------------------------------------
+# Authenticated methods
+#----------------------------------------------------------------------
+
+sub createItem {
+    my ($self, $args, $session) = @_;
+    my $user = $session->get_user;
+
+    my $item = $self->store->new_obj(
+        'Yote::YapiServer::App::MyApp::Item',
+        name  => $args->{name},
+        owner => $user,
+    );
+
+    push @{$self->get_items}, $item;
+
+    return $item;  # Automatically serialized via to_client_hash()
+}
+
+1;
+```
+
+### Step 2: Register the App
+
+In `Yote::YapiServer.pm`:
+
+```perl
+our %INSTALLED_APPS = (
+    myapp => 'Yote::YapiServer::App::MyApp',
+);
+```
+
+### Step 3: Use from JavaScript
+
+```javascript
+const provider = new AppProvider('/api');
+const app = await provider.connect('myapp');
+
+// Access public vars
+console.log(app.appName);  // "My App"
+
+// Call public method
+const items = await app.getPublicItems();
+
+// Login and call authenticated method
+await provider.login({ handle: 'alice', password: 'secret' });
+const newItem = await app.createItem({ name: 'Test Item' });
+
+// Call method on returned object
+const result = await newItem._call('someMethod', { arg: 'value' });
+```
+
+
+### Example: ExquisiteCorpse App
+
+A collaborative storytelling game demonstrating:
+- Multiple object types (Story, Section)
+- Custom `to_client_hash()` for complex serialization
+- Owner tracking (`get_owner()`)
+- Public and authenticated methods
+
+Key patterns:
+- Stories only reveal full content when completed
+- Users can't add consecutive sections to same story
+- Available stories show only a "hint" (last 200 chars)
+
+
+================================================================================
+PART 2: FUTURE WORK (Design Spec)
+================================================================================
+
+## 7. YAML-to-Perl Generation
+
+### Goal
+
+Define app classes in YAML instead of writing Perl boilerplate. The YAML
+captures the essential structure; tooling generates the Perl code.
+
+### Two Modes
+
+**Build-time generation** (recommended for production):
+- YAML compiled to .pm files during deploy
+- Better performance (no parsing at startup)
+- Easier debugging (generated code is readable)
+- Standard Perl deployment
+
+**Runtime generation** (for development):
+- YAML parsed at startup
+- No build step required
+- Hot reload possible
+- More flexible for rapid iteration
+
+### Conceptual YAML Structure
+
+```yaml
+# myapp.yaml
+
+app:
+  name: MyApp
+  package: Yote::YapiServer::App::MyApp
+  base: Yote::YapiServer::App::Base
+
+  # Database columns
+  cols:
+    items: '*ARRAY_*Yote::YapiServer::App::MyApp::Item'
+    config: '*HASH<64>_Text'
+
+  # Method definitions
+  methods:
+    getPublicItems:
+      access: public
+      # Simple methods can be inline
+      body: |
+        return $self->get_items;
+
+    createItem:
+      access: auth
+      args:
+        name: { type: string, required: true, max_length: 100 }
+        description: { type: string }
+      body: |
+        my $user = $session->get_user;
+        my $item = $self->store->new_obj(
+          'Yote::YapiServer::App::MyApp::Item',
+          name => $args->{name},
+          owner => $user,
+        );
+        push @{$self->get_items}, $item;
+        return $item;
+
+    deleteItem:
+      access: auth
+      owner_only: true
+      args:
+        item_id: { type: object_ref, required: true }
+
+  # Field visibility
+  fields:
+    items: { access: admin_only }
+    config: { access: never }
+
+  # Public vars for client
+  public_vars:
+    appName: "My App"
+    appVersion: "1.0.0"
+
+# Related model
+models:
+  - name: Item
+    package: Yote::YapiServer::App::MyApp::Item
+    cols:
+      name: 'VARCHAR(100)'
+      owner: '*Yote::YapiServer::User'
+      created: 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
+    fields:
+      name: { access: public }
+      owner: { access: public }
+      created: { access: public }
+    methods:
+      rename:
+        access: auth
+        owner_only: true
+        args:
+          new_name: { type: string, required: true }
+```
+
+### Generated Output
+
+The YAML above would generate:
+1. `Yote::YapiServer/App/MyApp.pm` - Main app class
+2. `Yote::YapiServer/App/MyApp/Item.pm` - Item model class
+
+With full `%cols`, `%METHODS`, `%FIELD_ACCESS`, method implementations, etc.
+
+### Benefits
+
+- **Less boilerplate**: Focus on structure, not syntax
+- **Validation**: YAML schema can catch errors early
+- **Documentation**: YAML serves as readable API spec
+- **Consistency**: Generated code follows best practices
+- **Tooling**: IDE support, linting, etc.
+
+### Open Questions (to resolve during implementation)
+
+- Complex method bodies: Keep in YAML or reference external .pm files?
+- Inheritance: How to express custom base classes?
+- Hooks: Pre/post method hooks for cross-cutting concerns?
+- Migrations: Handle schema changes over time?
+
+
+## 8. Combined UI + App YAML
+
+### Goal
+
+Single file defining both server app and client UI. Keep related code together
+for features that span client and server.
+
+### Conceptual Structure
+
+```yaml
+# user-profile.yaml
+
+# Server-side app definition
+app:
+  name: UserProfile
+  methods:
+    getProfile:
+      access: auth
+    updateProfile:
+      access: auth
+      owner_only: true
+  fields:
+    handle: { access: public }
+    email: { access: owner_only }
+    bio: { access: public }
+
+# Client-side UI (SpiderPup YAML)
+ui:
+  imports:
+    useApp: spiderpup/hooks
+    Button: spiderpup/components
+
+  component: UserProfileCard
+  props:
+    userId: { type: string }
+
+  init: |
+    const app = useApp('userProfile');
+    const [profile, setProfile] = useState(null);
+    useEffect(() => {
+      app.getProfile({ userId: props.userId }).then(setProfile);
+    }, [props.userId]);
+
+  contents:
+    - div:
+        class: profile-card
+        c:
+          - h2: "{{ profile?.handle }}"
+          - p: "{{ profile?.bio }}"
+          - Button:
+              if: "{{ profile?._isOwner }}"
+              onClick: editProfile
+              c: Edit Profile
+```
+
+### Build Process
+
+The combined YAML would be split during build:
+
+```
+user-profile.yaml
+    │
+    ├─► lib/Yote::YapiServer/App/UserProfile.pm   (Perl class)
+    │
+    └─► www/yaml/components/UserProfileCard.yaml (SpiderPup UI)
+```
+
+### Benefits
+
+- **Single source of truth**: App and UI defined together
+- **Easier refactoring**: Change both sides in one place
+- **Feature cohesion**: Related code lives together
+- **Reduced context switching**: No jumping between directories
+
+### Relationship to YAML-to-Perl
+
+This builds on top of Section 7 (YAML-to-Perl generation):
+1. First implement YAML-to-Perl for server-side apps
+2. Then extend to support combined app+ui files
+3. Build tooling to split combined files during deploy
+
+### Open Questions (to resolve during implementation)
+
+- File organization: One combined file per feature, or separate?
+- Shared types: How to share type definitions between app and UI?
+- IDE support: Syntax highlighting for mixed YAML?
+- Validation: Ensure UI references valid app methods/fields?
+
+
+================================================================================
+APPENDIX
+================================================================================
+
+## File Locations
+
+```
+lib/
+  Yote::YapiServer.pm           - Root object, app registry
+  Yote::YapiServer/
+    Handler.pm                 - Request dispatch
+    Session.pm                 - Session/capability tracking
+    User.pm                    - User model
+    App/
+      Base.pm                  - Base class for apps
+      Example.pm               - Simple example app
+      ExquisiteCorpse.pm       - Full example with models
+
+www/webroot/html/js/
+  app-provider.js              - Client-side AppProvider class
+
+apiserver.pl                   - HTTP server entry point
+```
+
+## Client Usage Patterns
+
+```javascript
+// Initialize
+const provider = new AppProvider('/api');
+
+// Connect to app (gets method stubs)
+const app = await provider.connect('myapp');
+
+// Use public vars
+console.log(app.appVersion);
+
+// Call methods
+const result = await app.someMethod({ arg: 'value' });
+
+// Login
+await provider.login({ handle: 'user', password: 'pass' });
+
+// Call authenticated methods
+const data = await app.protectedMethod();
+
+// Work with returned objects
+const item = await app.getItem({ id: 123 });
+await item._call('update', { name: 'New Name' });
+
+// Logout
+await provider.logout();
+```
+
+## Rate Limiting
+
+Configured in `Yote::YapiServer.pm`:
+
+```perl
+our %RATE_LIMITS = (
+    createUser => { per_ip => 5,  window => 3600 },
+    login      => { per_ip => 10, window => 300 },
+    default    => { per_session => 100, window => 60 },
+);
+```
+
+Rate limits are enforced in-memory by Handler.pm and reset on server restart.
+
+## Security Considerations
+
+1. **Object capability**: Clients can only access exposed objects
+2. **Method authorization**: Each method has explicit access rules
+3. **Field filtering**: Sensitive fields never sent to unauthorized users
+4. **Token security**: Signed tokens with expiration
+5. **Rate limiting**: Protects against brute force attacks
+6. **Input validation**: Args validated before method execution
+7. **SQL injection**: Handled by Yote::SQLObjectStore
