@@ -360,7 +360,7 @@ sub compile_object {
 sub compile_server {
     my ($yaml) = @_;
     my $pkg = $yaml->{package};
-    my $base = $yaml->{base} // 'Yote::YapiServer';
+    my $base = $yaml->{base} // 'Yote::YapiServer::Site';
 
     my @out;
 

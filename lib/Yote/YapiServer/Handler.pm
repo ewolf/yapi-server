@@ -6,7 +6,7 @@ use warnings;
 use JSON::PP;
 use Time::HiRes qw(time);
 
-use Yote::YapiServer;
+use Yote::YapiServer::Site;
 use Yote::YapiServer::Session;
 
 # Rate limit tracking (in-memory, resets on server restart)
@@ -47,7 +47,7 @@ sub handle {
     };
 
     # Validate token if provided
-    my $root = $store->fetch_root // $store->new_obj('Yote::YapiServer');
+    my $root = $store->fetch_root // $store->new_obj('Yote::YapiServer::Site');
     $root->init;
 
     my $session;
@@ -99,7 +99,7 @@ sub handle {
 
     return $succ ? 
         $class->success_response($res,$extra) : 
-        $class->error_response($result);
+        $class->error_response($res);
 }
 
 #----------------------------------------------------------------------
@@ -285,8 +285,8 @@ sub collect_updates {
 sub check_rate_limit {
     my ($class, $endpoint, $ip, $session) = @_;
 
-    my $config = $Yote::YapiServer::RATE_LIMITS{$endpoint}
-              // $Yote::YapiServer::RATE_LIMITS{default};
+    my $config = $Yote::YapiServer::Site::RATE_LIMITS{$endpoint}
+              // $Yote::YapiServer::Site::RATE_LIMITS{default};
 
     return undef unless $config;
 
@@ -352,7 +352,7 @@ sub log_error {
     my ($class, $context, $error) = @_;
     my $ip = $context->{ip_address} // 'unknown';
     my $action = $context->{request}{action} // 'unknown';
-    warn "[Yote::YapiServer] ERROR ip=$ip action=$action error=$error\n";
+    warn "[Yote::YapiServer::Site] ERROR ip=$ip action=$action error=$error\n";
 }
 
 sub log_call {

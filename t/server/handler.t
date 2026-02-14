@@ -156,7 +156,7 @@ BEGIN {
     sub generate_token { 'test_token_' . time() . '_' . int(rand(10000)) }
     sub calculate_expiry { '2099-12-31' }
 
-    $INC{'Yote::YapiServer/Session.pm'} = 1;
+    $INC{'Yote/YapiServer/Session.pm'} = 1;
 
     package Yote::YapiServer::User;
     use base 'Yote::SQLObjectStore::BaseObj';
@@ -176,7 +176,7 @@ BEGIN {
     sub get_methods { return {} }
     sub get_field_access { return { handle => { public => 1 } } }
 
-    $INC{'Yote::YapiServer/User.pm'} = 1;
+    $INC{'Yote/YapiServer/User.pm'} = 1;
 
     package Yote::YapiServer::App::Base;
     use base 'Yote::SQLObjectStore::BaseObj';
@@ -238,7 +238,7 @@ BEGIN {
         return { _objId => '_obj_' . $self->id, _class => 'App', app_name => $self->{_data}{app_name} };
     }
 
-    $INC{'Yote::YapiServer/App/Base.pm'} = 1;
+    $INC{'Yote/YapiServer/App/Base.pm'} = 1;
 
     # Test app
     package Yote::YapiServer::App::TestApp;
@@ -259,8 +259,8 @@ BEGIN {
         return "secret data";
     }
 
-    # Main server
-    package Yote::YapiServer;
+    # Main server (root database object)
+    package Yote::YapiServer::Site;
     use base 'Yote::SQLObjectStore::BaseObj';
 
     our %INSTALLED_APPS = ( testapp => 'Yote::YapiServer::App::TestApp' );
@@ -323,7 +323,7 @@ BEGIN {
         return { ok => 1, token => 'new_user_token', user => { handle => $args->{handle} } };
     }
 
-    $INC{'Yote::YapiServer.pm'} = 1;
+    $INC{'Yote/YapiServer/Site.pm'} = 1;
 }
 
 # Now load the actual Handler module
@@ -335,7 +335,7 @@ use Yote::YapiServer::Handler;
 
 sub setup_store {
     my $store = MockStore->new();
-    my $root = $store->new_obj('Yote::YapiServer');
+    my $root = $store->new_obj('Yote::YapiServer::Site');
     $root->init;
     $store->{root} = $root;
 

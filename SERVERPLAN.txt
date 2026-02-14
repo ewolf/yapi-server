@@ -9,7 +9,7 @@ PART 1: CURRENT IMPLEMENTATION
 
 ## 1. Overview
 
-Yote::YapiServer is an RPC system that allows JavaScript clients to call methods
+Yote::YapiServer::Site is an RPC system that allows JavaScript clients to call methods
 on Perl objects running on the server. Key features:
 
 - **Object-oriented RPC**: Call methods on server-side objects from the browser
@@ -47,7 +47,10 @@ Dependencies:
 │ SERVER                                                                   │
 ├──────────────────────────────────────────────────────────────────────────┤
 │                                                                          │
-│  apiserver.pl (entry point)                                              │
+│  yapiserver.pl (entry point)                                             │
+│    └── Yote::YapiServer->new(...)->run                                  │
+│                                                                          │
+│  Yote::YapiServer (HTTP server)                                          │
 │    └── Yote::YapiServer::Handler->handle(...)                           │
 │                                                                          │
 │  Handler.pm                                                              │
@@ -57,14 +60,14 @@ Dependencies:
 │    ├── Route to action handler:                                          │
 │    │     connect  → handle_connect()                                     │
 │    │     call     → handle_call()                                        │
-│    │     login    → Yote::YapiServer->login()                           │
-│    │     logout   → Yote::YapiServer->logout()                          │
+│    │     login    → Yote::YapiServer::Site->login()                     │
+│    │     logout   → Yote::YapiServer::Site->logout()                    │
 │    ├── Authorize method access                                           │
 │    ├── Validate args (resolve _obj_IDs)                                  │
 │    ├── Call target method                                                │
 │    └── Serialize result (to_client_hash)                                 │
 │                                                                          │
-│  Yote::YapiServer.pm (root object)                                      │
+│  Yote::YapiServer::Site (root database object)                           │
 │    ├── %INSTALLED_APPS registry                                          │
 │    ├── User management (createUser, login, logout)                       │
 │    └── Session validation                                                │
@@ -198,9 +201,9 @@ This prevents clients from accessing arbitrary objects by guessing IDs.
 
 ## 5. Core Components
 
-### Yote::YapiServer.pm
+### Yote::YapiServer::Site
 
-Root object and entry point. Responsibilities:
+Root database object. Responsibilities:
 - Initialize installed apps from `%INSTALLED_APPS`
 - User management: `createUser()`, `login()`, `logout()`
 - Token validation: `validateToken()`
@@ -359,7 +362,7 @@ sub createItem {
 
 ### Step 2: Register the App
 
-In `Yote::YapiServer.pm`:
+In `Yote::YapiServer::Site` (or subclass):
 
 ```perl
 our %INSTALLED_APPS = (
@@ -622,8 +625,9 @@ APPENDIX
 
 ```
 lib/
-  Yote::YapiServer.pm           - Root object, app registry
-  Yote::YapiServer/
+  Yote/YapiServer.pm            - HTTP server class
+  Yote/YapiServer/
+    Site.pm                    - Root database object, app registry
     Handler.pm                 - Request dispatch
     Session.pm                 - Session/capability tracking
     User.pm                    - User model
@@ -635,7 +639,7 @@ lib/
 www/webroot/html/js/
   app-provider.js              - Client-side AppProvider class
 
-apiserver.pl                   - HTTP server entry point
+yapiserver.pl                  - Thin wrapper to start the server
 ```
 
 ## Client Usage Patterns
@@ -669,7 +673,7 @@ await provider.logout();
 
 ## Rate Limiting
 
-Configured in `Yote::YapiServer.pm`:
+Configured in `Yote::YapiServer::Site`:
 
 ```perl
 our %RATE_LIMITS = (

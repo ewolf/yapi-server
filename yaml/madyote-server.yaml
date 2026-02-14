@@ -1,6 +1,6 @@
 type: server
 package: Madyote
-base: Yote::YapiServer
+base: Yote::YapiServer::Site
 
 uses:
   - Madyote::App::ExquisiteCorpse

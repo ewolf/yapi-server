@@ -2,229 +2,197 @@ package Yote::YapiServer;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
 
-use Digest::MD5;
-use Time::Piece;
+use IO::Socket::INET;
+use File::Spec;
 
-use Yote::YapiServer::User;
-use Yote::YapiServer::Session;
-use Yote::YapiServer::App::Base;
+use Yote::SQLObjectStore;
+use Yote::YapiServer::Site;
+use Yote::YapiServer::Handler;
 
-# Database column definitions
-our %cols = (
-    created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-    apps    => '*HASH<64>_*',   # app_name => App object
-);
-
-# Installed applications - add your apps here
-our %INSTALLED_APPS = (
-    example  => 'Yote::YapiServer::App::Example',
-);
-
-# Rate limiting configuration
-our %RATE_LIMITS = (
-    createUser => { per_ip => 5,  window => 3600 },   # 5 per hour
-    login      => { per_ip => 10, window => 300 },    # 10 per 5 min
-    default    => { per_session => 100, window => 60 }, # 100 per min
-);
-
-#----------------------------------------------------------------------
-# Initialization
-#----------------------------------------------------------------------
-
-sub installed_apps {
-    return \%INSTALLED_APPS;
+sub new {
+    my ($class, %args) = @_;
+    return bless {
+        port         => $args{port}         // 5001,
+        data_dir     => $args{data_dir}     // 'data',
+        root_package => $args{root_package} // 'Yote::YapiServer::Site',
+        lib_paths    => $args{lib_paths}    // [],
+        endpoint     => $args{endpoint}     // '/yapi',
+    }, $class;
 }
 
-sub init {
+sub run {
     my ($self) = @_;
-    my $store = $self->store;
-    my $apps = $self->installed_apps;
 
-    # Initialize installed apps
-    for my $app_name (keys %$apps) {
-        unless ($store->fetch_path('app', $app_name)) {
-            my $app_class = $apps->{$app_name};
-            eval "require $app_class";
-            die "Failed to load $app_class: $@" if $@;
+    my $data_dir     = $self->{data_dir};
+    my $port         = $self->{port};
+    my $root_package = $self->{root_package};
+    my $endpoint     = $self->{endpoint};
 
-            my $app = $store->new_obj($app_class, app_name => $app_name);
-            $self->get_apps->{$app_name} = $app;
-            $store->set_path('app', $app_name, $app);
-        }
-    }
+    # Ensure data directory exists
+    mkdir $data_dir unless -d $data_dir;
 
-    $store->save;
-    return $self;
-}
+    print "Initializing database in $data_dir\n";
 
-#----------------------------------------------------------------------
-# App access
-#----------------------------------------------------------------------
-
-sub get_app {
-    my ($self, $app_name) = @_;
-    return $self->store->fetch_path('app', $app_name);
-}
-
-sub list_apps {
-    my ($self) = @_;
-    return [ sort keys %{$self->installed_apps} ];
-}
-
-#----------------------------------------------------------------------
-# User management
-#----------------------------------------------------------------------
-
-sub createUser {
-    my ($self, $args, $context) = @_;
-    my $store = $self->store;
-
-    my $handle   = $args->{handle};
-    my $email    = $args->{email};
-    my $password = $args->{password};
-
-    # Validation
-    return 0, "handle required" unless $handle;
-    return 0, "password required" unless $password;
-    return 0, "password must be at least 8 characters"
-        if length($password) < 8;
-    return 0, "handle must be alphanumeric"
-        unless $handle =~ /^[a-zA-Z0-9_]+$/;
-    return 0, "invalid email format"
-        if $email && $email !~ /^[^@]+@[^@]+\.[^@]+$/;
-
-    # Lock for atomic check-and-create
-    $store->lock('/create_account');
-
-    eval {
-        # Check handle uniqueness
-        if ($store->fetch_path('users', lc($handle))) {
-            die "handle already taken\n";
-        }
-
-        # Check email uniqueness
-        if ($email && $store->fetch_path('users_by_email', lc($email))) {
-            die "email already registered\n";
-        }
-
-        # Create user
-        my $user = $store->new_obj('Yote::YapiServer::User',
-            handle => $handle,
-            email  => $email,
-        );
-        $user->set_password($password);
-
-        # Index user
-        $store->set_path('users', lc($handle), $user);
-        if ($email) {
-            $store->set_path('users_by_email', lc($email), $user);
-        }
-
-        $store->save;
-    };
-
-    $store->unlock('/create_account');
-
-    if ($@) {
-        chomp(my $error = $@);
-        return 0, $error;
-    }
-
-    # Auto-login after registration
-    return $self->login({
-        handle   => $handle,
-        password => $password,
-    }, $context);
-}
-
-sub login {
-    my ($self, $args, $context) = @_;
-    my $store = $self->store;
-
-    my $handle_or_email = $args->{handle} // $args->{email};
-    my $password = $args->{password};
-
-    return 0, "handle/email required" unless $handle_or_email;
-    return 0, "password required" unless $password;
-
-    # Look up user
-    my $user = $store->fetch_path('users', lc($handle_or_email))
-            // $store->fetch_path('users_by_email', lc($handle_or_email));
-
-    return 0, "invalid credentials" unless $user;
-    return 0, "invalid credentials"
-        unless $user->verify_password($password);
-
-    # Create session
-    my $token = Yote::YapiServer::Session->generate_token();
-    my $expires = Yote::YapiServer::Session->calculate_expiry();
-
-    my $session = $store->new_obj('Yote::YapiServer::Session',
-        token      => $token,
-        user       => $user,
-        expires    => $expires,
-        ip_address => $context->{ip_address},
+    # Initialize SQLite store
+    my $store = Yote::SQLObjectStore->new(
+        'SQLite',
+        BASE_DIRECTORY => $data_dir,
+        root_package   => $root_package,
     );
-    $session->touch;
 
-    # Store session by token
-    $store->set_path('sessions', $token, $session);
+    # Check if tables need updating
+    if ($store->needs_table_updates(@{$self->{lib_paths}})) {
+        print "Creating/updating database tables...\n";
+        $store->make_all_tables;
+    }
 
-    # Update user last login
-    $user->set_last_login(localtime->strftime("%Y-%m-%d %H:%M:%S"));
+    # Open the store
+    $store->open;
 
+    # Get or create root object
+    my $root = $store->fetch_root;
+    $root->init;
     $store->save;
 
-    # Expose user to session
-    $session->expose_object($user);
+    print "Server starting on http://localhost:$port\n";
+    print "Press Ctrl+C to stop.\n\n";
 
-    return 1, 
-        $user->to_client_hash($session, $user),
-        { token => $token };
+    # Create server socket
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0',
+        LocalPort => $port,
+        Proto     => 'tcp',
+        Listen    => SOMAXCONN,
+        Reuse     => 1,
+    ) or die "Cannot create socket: $!";
+
+    # Reap zombie processes
+    $SIG{CHLD} = 'IGNORE';
+
+    while (my $conn = $listener->accept) {
+        my $pid = fork();
+
+        if (!defined $pid) {
+            warn "Fork failed: $!";
+            $conn->close;
+            next;
+        }
+
+        if ($pid == 0) {
+            # Child process
+            $listener->close;
+
+            # Reconnect to database in child
+            my $child_store = Yote::SQLObjectStore->new(
+                'SQLite',
+                BASE_DIRECTORY => $data_dir,
+                root_package   => $root_package,
+            );
+            $child_store->open;
+
+            eval {
+                $self->handle_request($conn, $child_store, $endpoint);
+            };
+            warn "Error: $@" if $@;
+
+            $conn->close;
+            exit(0);
+        }
+
+        # Parent
+        $conn->close;
+    }
 }
 
-sub logout {
-    my ($self, $args, $context) = @_;
-    my $store = $self->store;
-    my $session = $context->{session};
+sub handle_request {
+    my ($self, $conn, $store, $endpoint) = @_;
 
-    return 0, "not logged in" unless $session;
+    # Read request
+    my $request = '';
+    $conn->recv($request, 65536);
 
-    my $token = $session->get_token;
-    $store->del_path('sessions', $token);
-    $store->save;
+    return unless $request;
 
-    return 1;
-}
+    # Parse HTTP request
+    my ($headers, $body) = split(/\r\n\r\n/, $request, 2);
+    my @header_lines = split(/\r\n/, $headers);
+    my $request_line = shift @header_lines;
 
-sub validateToken {
-    my ($self, $token) = @_;
-    return unless $token;
+    my ($method, $path, $version) = split(/\s+/, $request_line);
 
-    my $store = $self->store;
-    my $session = $store->fetch_path('sessions', $token);
+    # Parse headers
+    my %headers;
+    for my $line (@header_lines) {
+        my ($key, $value) = split(/:\s*/, $line, 2);
+        $headers{lc($key)} = $value;
+    }
 
-    return unless $session;
-    return if $session->is_expired;
+    # Get client IP
+    my $ip = $conn->peerhost || '127.0.0.1';
 
-    $session->touch;
-    return $session;
-}
+    # CORS headers for all responses
+    my @cors = (
+        'Access-Control-Allow-Origin: *',
+        'Access-Control-Allow-Methods: POST, OPTIONS',
+        'Access-Control-Allow-Headers: Content-Type',
+    );
 
-#----------------------------------------------------------------------
-# Session cleanup
-#----------------------------------------------------------------------
+    # Handle OPTIONS (CORS preflight)
+    if ($method eq 'OPTIONS') {
+        my $response = "HTTP/1.1 200 OK\r\n";
+        $response .= join("\r\n", @cors) . "\r\n";
+        $response .= "Content-Length: 0\r\n";
+        $response .= "Connection: close\r\n";
+        $response .= "\r\n";
+        $conn->send($response);
+        return;
+    }
 
-sub cleanup_expired_sessions {
-    my ($self) = @_;
-    my $store = $self->store;
+    # Only handle POST to endpoint
+    unless ($method eq 'POST' && $path eq $endpoint) {
+        my $not_found = '{"ok":0,"error":"Not found"}';
+        my $response = "HTTP/1.1 404 Not Found\r\n";
+        $response .= "Content-Type: application/json\r\n";
+        $response .= "Content-Length: " . length($not_found) . "\r\n";
+        $response .= join("\r\n", @cors) . "\r\n";
+        $response .= "Connection: close\r\n";
+        $response .= "\r\n";
+        $response .= $not_found;
+        $conn->send($response);
+        return;
+    }
 
-    # This would need implementation based on how sessions are indexed
-    # For now, sessions are checked on access via is_expired()
+    # Handle Content-Length for body
+    my $content_length = $headers{'content-length'} || 0;
+    while (length($body || '') < $content_length) {
+        my $more;
+        $conn->recv($more, $content_length - length($body || ''));
+        last unless $more;
+        $body .= $more;
+    }
 
-    return 1;
+    print "[YAPI] $ip: $body\n";
+
+    # Process request
+    my $result = Yote::YapiServer::Handler->handle(
+        store      => $store,
+        body       => $body,
+        ip_address => $ip,
+    );
+
+    print "[YAPI] Response: $result\n\n";
+
+    # Send response
+    my $response = "HTTP/1.1 200 OK\r\n";
+    $response .= "Content-Type: application/json; charset=utf-8\r\n";
+    $response .= "Content-Length: " . length($result) . "\r\n";
+    $response .= join("\r\n", @cors) . "\r\n";
+    $response .= "Connection: close\r\n";
+    $response .= "\r\n";
+    $response .= $result;
+
+    $conn->send($response);
 }
 
 1;
@@ -233,51 +201,46 @@ __END__
 
 =head1 NAME
 
-Yote::YapiServer - Root handler for Spiderpup JSON API server
+Yote::YapiServer - HTTP server for Yote API
+
+=head1 SYNOPSIS
+
+    use Yote::YapiServer;
+
+    my $server = Yote::YapiServer->new(
+        port         => 5001,
+        data_dir     => '/path/to/data',
+        root_package => 'Yote::YapiServer::Site',
+        lib_paths    => ['lib'],
+        endpoint     => '/yapi',
+    );
+    $server->run;
 
 =head1 DESCRIPTION
 
-The main entry point for the Spiderpup server-side framework. Handles:
+HTTP server class for the Yote API framework. Handles socket listening,
+fork-per-connection request handling, and HTTP parsing. Delegates API
+request processing to Yote::YapiServer::Handler.
 
-  - Application registration and initialization
-  - User account creation and management
-  - Session/token authentication
-  - Rate limiting coordination
+=head1 CONSTRUCTOR
 
-=head1 INSTALLED APPS
+=head2 new(%args)
 
-Add applications to the %INSTALLED_APPS hash:
-
-    our %INSTALLED_APPS = (
-        example => 'Yote::YapiServer::App::Example',
-        myapp   => 'MyApp::Handler',
-    );
+    port         - Port to listen on (default: 5001)
+    data_dir     - Directory for SQLite database (default: 'data')
+    root_package - Root database object class (default: 'Yote::YapiServer::Site')
+    lib_paths    - Array of lib paths for table discovery
+    endpoint     - API endpoint path (default: '/yapi')
 
 =head1 METHODS
 
-=head2 init()
+=head2 run()
 
-Initializes the server, creating any apps that don't exist in the database.
+Starts the HTTP server. Initializes the database, opens the store,
+and enters the accept loop.
 
-=head2 get_app($app_name)
+=head2 handle_request($conn, $store, $endpoint)
 
-Returns the app object for the given name.
-
-=head2 createUser(\%args, \%context)
-
-Creates a new user account. Args: handle, email, password.
-
-=head2 login(\%args, \%context)
-
-Authenticates a user. Args: handle (or email), password.
-Returns token on success.
-
-=head2 logout(\%args, \%context)
-
-Ends the current session.
-
-=head2 validateToken($token)
-
-Validates a session token, returns session object or undef.
+Handles a single HTTP request on the given connection.
 
 =cut

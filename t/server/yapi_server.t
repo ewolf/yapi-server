@@ -82,7 +82,7 @@ BEGIN {
     sub is_expired { shift->{_data}{expired} // 0 }
     sub set_expired { shift->{_data}{expired} = $_[0] }
     sub touch { shift->{_data}{last_access} = time() }
-    $INC{'Yote::YapiServer/Session.pm'} = 1;
+    $INC{'Yote/YapiServer/Session.pm'} = 1;
 
     # Mock User module
     package Yote::YapiServer::User;
@@ -97,7 +97,7 @@ BEGIN {
         $session->expose_object($self) if $session;
         return { _objId => '_obj_' . $self->id, handle => $self->get_handle };
     }
-    $INC{'Yote::YapiServer/User.pm'} = 1;
+    $INC{'Yote/YapiServer/User.pm'} = 1;
 
     # Mock App::Base
     package Yote::YapiServer::App::Base;
@@ -106,20 +106,20 @@ BEGIN {
     sub init { shift }
     sub get_app_name { shift->{_data}{app_name} }
     sub set_app_name { shift->{_data}{app_name} = $_[0] }
-    $INC{'Yote::YapiServer/App/Base.pm'} = 1;
+    $INC{'Yote/YapiServer/App/Base.pm'} = 1;
 
     # Mock Example App
     package Yote::YapiServer::App::Example;
     use base 'Yote::YapiServer::App::Base';
-    $INC{'Yote::YapiServer/App/Example.pm'} = 1;
+    $INC{'Yote/YapiServer/App/Example.pm'} = 1;
 
     # Mock ExquisiteCorpse App
     package Yote::YapiServer::App::ExquisiteCorpse;
     use base 'Yote::YapiServer::App::Base';
-    $INC{'Yote::YapiServer/App/ExquisiteCorpse.pm'} = 1;
+    $INC{'Yote/YapiServer/App/ExquisiteCorpse.pm'} = 1;
 }
 
-use Yote::YapiServer;
+use Yote::YapiServer::Site;
 
 #----------------------------------------------------------------------
 # Helper functions
@@ -127,7 +127,7 @@ use Yote::YapiServer;
 
 sub setup {
     my $store = MockStore->new();
-    my $root = $store->new_obj('Yote::YapiServer');
+    my $root = $store->new_obj('Yote::YapiServer::Site');
     $root->{_data}{apps} = {};
     $store->{root} = $root;
     return ($store, $root);
@@ -182,7 +182,6 @@ subtest 'list_apps - returns sorted list' => sub {
 
     is(ref($apps), 'ARRAY', 'returns array');
     ok(grep { $_ eq 'example' } @$apps, 'example in list');
-    ok(grep { $_ eq 'corpse' } @$apps, 'corpse in list');
 };
 
 #----------------------------------------------------------------------
@@ -529,27 +528,27 @@ subtest 'validateToken - touches session' => sub {
 #----------------------------------------------------------------------
 
 subtest 'RATE_LIMITS - has expected entries' => sub {
-    ok(exists $Yote::YapiServer::RATE_LIMITS{createUser}, 'createUser rate limit exists');
-    ok(exists $Yote::YapiServer::RATE_LIMITS{login}, 'login rate limit exists');
-    ok(exists $Yote::YapiServer::RATE_LIMITS{default}, 'default rate limit exists');
+    ok(exists $Yote::YapiServer::Site::RATE_LIMITS{createUser}, 'createUser rate limit exists');
+    ok(exists $Yote::YapiServer::Site::RATE_LIMITS{login}, 'login rate limit exists');
+    ok(exists $Yote::YapiServer::Site::RATE_LIMITS{default}, 'default rate limit exists');
 };
 
 subtest 'RATE_LIMITS - createUser configuration' => sub {
-    my $config = $Yote::YapiServer::RATE_LIMITS{createUser};
+    my $config = $Yote::YapiServer::Site::RATE_LIMITS{createUser};
 
     is($config->{per_ip}, 5, 'createUser allows 5 per IP');
     is($config->{window}, 3600, 'createUser window is 1 hour');
 };
 
 subtest 'RATE_LIMITS - login configuration' => sub {
-    my $config = $Yote::YapiServer::RATE_LIMITS{login};
+    my $config = $Yote::YapiServer::Site::RATE_LIMITS{login};
 
     is($config->{per_ip}, 10, 'login allows 10 per IP');
     is($config->{window}, 300, 'login window is 5 minutes');
 };
 
 subtest 'RATE_LIMITS - default configuration' => sub {
-    my $config = $Yote::YapiServer::RATE_LIMITS{default};
+    my $config = $Yote::YapiServer::Site::RATE_LIMITS{default};
 
     is($config->{per_session}, 100, 'default allows 100 per session');
     is($config->{window}, 60, 'default window is 1 minute');
@@ -560,15 +559,12 @@ subtest 'RATE_LIMITS - default configuration' => sub {
 #----------------------------------------------------------------------
 
 subtest 'INSTALLED_APPS - has expected apps' => sub {
-    ok(exists $Yote::YapiServer::INSTALLED_APPS{example}, 'example app registered');
-    ok(exists $Yote::YapiServer::INSTALLED_APPS{corpse}, 'corpse app registered');
+    ok(exists $Yote::YapiServer::Site::INSTALLED_APPS{example}, 'example app registered');
 };
 
 subtest 'INSTALLED_APPS - correct class names' => sub {
-    is($Yote::YapiServer::INSTALLED_APPS{example}, 'Yote::YapiServer::App::Example',
+    is($Yote::YapiServer::Site::INSTALLED_APPS{example}, 'Yote::YapiServer::App::Example',
         'example has correct class');
-    is($Yote::YapiServer::INSTALLED_APPS{corpse}, 'Yote::YapiServer::App::ExquisiteCorpse',
-        'corpse has correct class');
 };
 
 done_testing();
