@@ -12,8 +12,10 @@ class AppProvider {
         this.endpoint = endpoint;
         this.token = localStorage.getItem('yapi_token') || null;
         this.user = null;
-        this.apps = {};  // Cache of connected apps
-        this.objects = {};  // Cache of received objects by ID
+        this.apps = {};       // Cache of connected app proxies
+        this.objects = {};    // Cache of resolved objects by ID
+        this.classes = {};    // Class name -> method list
+        this.appMethods = {}; // _app_<name> -> method list
     }
 
     //------------------------------------------------------------------
@@ -27,8 +29,8 @@ class AppProvider {
         });
 
         if (result.ok) {
-            this._setToken(result.token);
-            this.user = this._processObject(result.user);
+            this._ingestResponse(result);
+            this.user = this._resolveValue(result.resp);
         }
 
         return result;
@@ -41,8 +43,8 @@ class AppProvider {
         });
 
         if (result.ok) {
-            this._setToken(result.token);
-            this.user = this._processObject(result.user);
+            this._ingestResponse(result);
+            this.user = this._resolveValue(result.resp);
         }
 
         return result;
@@ -55,6 +57,8 @@ class AppProvider {
             this._clearToken();
             this.user = null;
             this.objects = {};
+            this.classes = {};
+            this.appMethods = {};
         }
 
         return result;
@@ -87,16 +91,45 @@ class AppProvider {
             throw new Error(result.error || 'Failed to connect to app');
         }
 
-        // Update user if returned
-        if (result.user) {
-            this.user = this._processObject(result.user);
+        this._ingestResponse(result);
+
+        // resp is r_app_<name> — strip the 'r' prefix to get the app ID
+        const appId = result.resp.startsWith('r') ? result.resp.slice(1) : result.resp;
+        const methods = this.appMethods[appId] || [];
+
+        // Resolve v/r prefixes in app data
+        const rawData = (result.objects && result.objects[appId]) ? result.objects[appId].data : {};
+        const appData = {};
+        for (const [key, val] of Object.entries(rawData)) {
+            appData[key] = this._resolveValue(val);
         }
 
-        // Create app proxy
-        const app = this._createAppProxy(result.app);
-        this.apps[appName] = app;
+        // Build app proxy
+        const provider = this;
+        const proxy = {
+            _appId: appId,
+            _provider: provider,
+            ...appData,
+        };
 
-        return app;
+        for (const methodName of methods) {
+            proxy[methodName] = async function(args = {}) {
+                return provider.callMethod(appId, methodName, args);
+            };
+        }
+
+        this.apps[appName] = proxy;
+
+        // Resolve user from objects if present
+        for (const objId of Object.keys(this.objects)) {
+            const obj = this.objects[objId];
+            if (obj._class === 'User') {
+                this.user = obj;
+                break;
+            }
+        }
+
+        return proxy;
     }
 
     //------------------------------------------------------------------
@@ -115,102 +148,112 @@ class AppProvider {
             throw new Error(result.error || 'Method call failed');
         }
 
-        // Process updates to cached objects
-        if (result.updates) {
-            this._processUpdates(result.updates);
-        }
+        this._ingestResponse(result);
+        return this._resolveValue(result.resp);
+    }
 
+    //------------------------------------------------------------------
+    // Response processing
+    //------------------------------------------------------------------
+
+    _ingestResponse(result) {
+        // Store token (always present when session exists)
         if (result.token) {
-          this._setToken(result.token);
+            this._setToken(result.token);
         }
 
-        // Process and return result
-        return this._processObject(result.result);
-    }
-
-    //------------------------------------------------------------------
-    // Internal methods
-    //------------------------------------------------------------------
-
-    _createAppProxy(appInfo) {
-        const provider = this;
-        const target = appInfo.app || appInfo._objId;
-
-        const proxy = {
-            _info: appInfo,
-            _provider: provider,
-
-            // Expose public vars
-            ...appInfo.publicVars
-        };
-
-        // Create method stubs
-        for (const methodName of appInfo.methods) {
-            proxy[methodName] = async function(args = {}) {
-                return provider.callMethod(target, methodName, args);
-            };
+        // Cache classes
+        if (result.classes) {
+            Object.assign(this.classes, result.classes);
         }
 
-        return proxy;
+        // Cache app methods
+        if (result.apps) {
+            Object.assign(this.appMethods, result.apps);
+        }
+
+        // Cache objects — build rich objects with _call() and method stubs
+        if (result.objects) {
+            for (const [objId, entry] of Object.entries(result.objects)) {
+                // Skip _app_ entries (they're app metadata, not callable objects)
+                if (objId.startsWith('_app_')) continue;
+
+                // Resolve v/r prefixes in data fields
+                const resolvedData = {};
+                for (const [key, val] of Object.entries(entry.data || {})) {
+                    resolvedData[key] = this._resolveValue(val);
+                }
+
+                const obj = {
+                    _objId: objId,
+                    _class: entry._class,
+                    ...resolvedData,
+                };
+
+                // Add _call method
+                const provider = this;
+                obj._call = async (method, args = {}) => {
+                    return provider.callMethod(objId, method, args);
+                };
+
+                // Add method stubs from class
+                const classMethods = this.classes[entry._class] || [];
+                for (const methodName of classMethods) {
+                    if (!obj[methodName]) {
+                        obj[methodName] = async (args = {}) => {
+                            return provider.callMethod(objId, methodName, args);
+                        };
+                    }
+                }
+
+                this.objects[objId] = obj;
+            }
+        }
     }
 
-    _processObject(obj) {
-        if (!obj || typeof obj !== 'object') {
-            return obj;
+    _resolveValue(value) {
+        if (value === null || value === undefined) {
+            return value;
+        }
+
+        if (typeof value === 'string') {
+            // Reference to object or app
+            if (value.startsWith('r')) {
+                const ref = value.slice(1);
+                if (this.objects[ref]) {
+                    return this.objects[ref];
+                }
+                return ref;  // app ID or unresolved reference
+            }
+            // Literal value
+            if (value.startsWith('v')) {
+                return value.slice(1);
+            }
+            // Unprefixed string (shouldn't happen, but be safe)
+            return value;
         }
 
         // Array
-        if (Array.isArray(obj)) {
-            return obj.map(item => this._processObject(item));
+        if (Array.isArray(value)) {
+            return value.map(item => this._resolveValue(item));
         }
 
-        // Object with ID - cache it and create proxy
-        if (obj._objId) {
-            const cached = this.objects[obj._objId];
-
-            if (cached) {
-                // Update existing object
-                Object.assign(cached, obj);
-                return cached;
+        // Plain object — resolve nested values
+        if (typeof value === 'object') {
+            const result = {};
+            for (const [key, val] of Object.entries(value)) {
+                result[key] = this._resolveValue(val);
             }
-
-            // Create new cached object
-            const processed = { ...obj };
-
-            // Process nested objects
-            for (const key of Object.keys(processed)) {
-                if (key !== '_objId' && key !== '_class') {
-                    processed[key] = this._processObject(processed[key]);
-                }
-            }
-
-            // Add method caller if it has methods
-            processed._call = async (method, args = {}) => {
-                return this.callMethod(obj._objId, method, args);
-            };
-
-            this.objects[obj._objId] = processed;
-            return processed;
+            return result;
         }
 
-        // Plain object - process nested values
-        const result = {};
-        for (const key of Object.keys(obj)) {
-            result[key] = this._processObject(obj[key]);
-        }
-        return result;
+        // Number, boolean, etc.
+        return value;
     }
 
-    _processUpdates(updates) {
-        for (const objId of Object.keys(updates)) {
-            const update = updates[objId];
-            const cached = this.objects[objId];
-
-            if (cached) {
-                Object.assign(cached, this._processObject(update));
-            }
-        }
-    }
+    //------------------------------------------------------------------
+    // HTTP transport
+    //------------------------------------------------------------------
 
     async _request(payload) {
         if (this.token) {

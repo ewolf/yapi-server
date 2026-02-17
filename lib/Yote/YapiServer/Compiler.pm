@@ -439,16 +439,30 @@ sub compile_nested_object {
     push @out, "sub get_field_access { return \\\%FIELD_ACCESS; }";
     push @out, "sub get_methods { return \\\%METHODS; }";
 
-    # Owner shorthand
-    if ($def->{owner}) {
-        push @out, "sub get_owner { return shift->get_$def->{owner}; }";
-    }
+    # Auto-generate _client_class_name from object name
+    my ($obj_name) = $obj_pkg =~ /::(\w+)$/;
+    push @out, "";
+    push @out, "sub _client_class_name { return '$obj_name'; }";
 
-    # Custom to_client_hash
-    if ($def->{to_client_hash}) {
+    # Auto-generate to_client_hash from field_access (unless custom one in subs)
+    unless ($def->{subs} && $def->{subs}{to_client_hash}) {
         push @out, "";
         push @out, "sub to_client_hash {";
-        push @out, indent_code($def->{to_client_hash});
+        push @out, "    my (\$self, \$session, \$viewer) = \@_;";
+        push @out, "    my \%result;";
+        push @out, "    my \$field_access = \$self->get_field_access;";
+        push @out, "    my \$is_owner = \$viewer && \$self->can('get_owner') &&";
+        push @out, "                   \$self->get_owner && \$self->get_owner->id eq \$viewer->id;";
+        push @out, "    my \$is_admin = \$viewer && \$viewer->get_is_admin;";
+        push @out, "    for my \$field (keys \%\$field_access) {";
+        push @out, "        my \$rule = \$field_access->{\$field};";
+        push @out, "        next if \$rule->{never};";
+        push @out, "        next if \$rule->{owner_only} && !\$is_owner && !\$is_admin;";
+        push @out, "        next if \$rule->{admin_only} && !\$is_admin;";
+        push @out, "        my \$getter = \"get_\$field\";";
+        push @out, "        \$result{\$field} = \$self->\$getter if \$self->can(\$getter);";
+        push @out, "    }";
+        push @out, "    return \\\%result;";
         push @out, "}";
     }
 

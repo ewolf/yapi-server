@@ -44,7 +44,7 @@ BEGIN {
     sub new { bless { id => $_[1] // int(rand(10000)) }, shift }
     sub id { shift->{id} }
     sub get_is_admin { shift->{is_admin} // 0 }
-    sub set_is_admin { shift->{is_admin} = $_[0] }
+    sub set_is_admin { my $self = shift; $self->{is_admin} = shift }
     $INC{'Yote::YapiServer/User.pm'} = 1;
 }
 
@@ -119,6 +119,18 @@ subtest 'get_public_vars - returns class public vars' => sub {
 };
 
 #----------------------------------------------------------------------
+# Ownership tests
+#----------------------------------------------------------------------
+
+subtest 'get_owner - apps are their own owners' => sub {
+    my $app = TestApp->new(id => 42);
+    $app->set_owner($app);
+    my $owner = $app->get_owner();
+    is($owner, $app, 'app returns self as owner');
+    is($owner->id, 42, 'owner id matches app id');
+};
+
+#----------------------------------------------------------------------
 # Method authorization tests
 #----------------------------------------------------------------------
 
@@ -188,7 +200,7 @@ our %METHODS = (
     ownerMethod  => { owner_only => 1 },
 );
 sub get_owner { shift->{_data}{owner} }
-sub set_owner { shift->{_data}{owner} = $_[0] }
+sub set_owner { my $self = shift; $self->{_data}{owner} = shift }
 
 package main;
 
@@ -273,14 +285,14 @@ sub get_status { 'active' }
 
 package main;
 
-subtest 'to_client_hash - includes metadata' => sub {
+subtest 'to_client_hash - returns data fields only (no metadata)' => sub {
     my $app = SerializableApp->new(id => 500);
     my $session = Yote::YapiServer::Session->new();
 
     my $hash = $app->to_client_hash($session, undef);
 
-    is($hash->{_objId}, '_obj_500', '_objId is set correctly');
-    ok(exists $hash->{_class}, '_class is set');
+    ok(!exists $hash->{_objId}, 'no _objId in result');
+    ok(!exists $hash->{_class}, 'no _class in result');
 };
 
 subtest 'to_client_hash - public fields included' => sub {
@@ -333,7 +345,7 @@ subtest 'to_client_hash - admin_only included for admin' => sub {
     is($hash->{status}, 'active', 'admin_only field included for admin');
 };
 
-subtest 'to_client_hash - exposes object to session' => sub {
+subtest 'to_client_hash - does not expose object to session' => sub {
     my $app = SerializableApp->new(id => 506);
     my $session = Yote::YapiServer::Session->new();
 
@@ -341,82 +353,57 @@ subtest 'to_client_hash - exposes object to session' => sub {
 
     $app->to_client_hash($session, undef);
 
-    ok($session->can_access(506), 'object accessible after serialization');
+    ok(!$session->can_access(506), 'object not accessible after to_client_hash (Handler handles exposure)');
 };
 
 #----------------------------------------------------------------------
-# get_connect_info tests
+# get_connect_info_methods tests
 #----------------------------------------------------------------------
 
-subtest 'get_connect_info - includes app metadata' => sub {
-    my $app = TestApp->new(id => 600);
-    $app->set_app_name('myapp');
-
-    my $info = $app->get_connect_info(undef, undef);
-
-    is($info->{app}, 'myapp', 'app name included');
-    is($info->{_objId}, '_obj_600', '_objId included');
-};
-
-subtest 'get_connect_info - includes public methods' => sub {
+subtest 'get_connect_info_methods - includes public methods' => sub {
     my $app = TestApp->new(id => 601);
-    $app->set_app_name('myapp');
 
-    my $info = $app->get_connect_info(undef, undef);
+    my $methods = $app->get_connect_info_methods(undef, undef);
 
-    ok(grep { $_ eq 'publicMethod' } @{$info->{methods}}, 'public method included');
+    ok(grep { $_ eq 'publicMethod' } @$methods, 'public method included');
 };
 
-subtest 'get_connect_info - excludes auth methods for anonymous' => sub {
+subtest 'get_connect_info_methods - excludes auth methods for anonymous' => sub {
     my $app = TestApp->new(id => 602);
-    $app->set_app_name('myapp');
 
-    my $info = $app->get_connect_info(undef, undef);
+    my $methods = $app->get_connect_info_methods(undef, undef);
 
-    ok(!grep { $_ eq 'authMethod' } @{$info->{methods}}, 'auth method excluded for anonymous');
+    ok(!grep { $_ eq 'authMethod' } @$methods, 'auth method excluded for anonymous');
 };
 
-subtest 'get_connect_info - includes auth methods for logged in user' => sub {
+subtest 'get_connect_info_methods - includes auth methods for logged in user' => sub {
     my $app = TestApp->new(id => 603);
-    $app->set_app_name('myapp');
     my $user = Yote::YapiServer::User->new();
 
-    my $info = $app->get_connect_info(undef, $user);
+    my $methods = $app->get_connect_info_methods(undef, $user);
 
-    ok(grep { $_ eq 'authMethod' } @{$info->{methods}}, 'auth method included for user');
-    ok(grep { $_ eq 'ownerMethod' } @{$info->{methods}}, 'owner method included for user');
+    ok(grep { $_ eq 'authMethod' } @$methods, 'auth method included for user');
+    ok(grep { $_ eq 'ownerMethod' } @$methods, 'owner method included for user');
 };
 
-subtest 'get_connect_info - includes admin methods for admin' => sub {
+subtest 'get_connect_info_methods - includes admin methods for admin' => sub {
     my $app = TestApp->new(id => 604);
-    $app->set_app_name('myapp');
     my $user = Yote::YapiServer::User->new();
     $user->set_is_admin(1);
 
-    my $info = $app->get_connect_info(undef, $user);
+    my $methods = $app->get_connect_info_methods(undef, $user);
 
-    ok(grep { $_ eq 'adminMethod' } @{$info->{methods}}, 'admin method included for admin');
+    ok(grep { $_ eq 'adminMethod' } @$methods, 'admin method included for admin');
 };
 
-subtest 'get_connect_info - excludes admin methods for non-admin' => sub {
+subtest 'get_connect_info_methods - excludes admin methods for non-admin' => sub {
     my $app = TestApp->new(id => 605);
-    $app->set_app_name('myapp');
     my $user = Yote::YapiServer::User->new();
     $user->set_is_admin(0);
 
-    my $info = $app->get_connect_info(undef, $user);
+    my $methods = $app->get_connect_info_methods(undef, $user);
 
-    ok(!grep { $_ eq 'adminMethod' } @{$info->{methods}}, 'admin method excluded for non-admin');
-};
-
-subtest 'get_connect_info - includes publicVars' => sub {
-    my $app = TestApp->new(id => 606);
-    $app->set_app_name('myapp');
-
-    my $info = $app->get_connect_info(undef, undef);
-
-    is($info->{publicVars}{appVersion}, '1.0.0', 'publicVars included');
-    is($info->{publicVars}{appName}, 'Test App', 'publicVars appName included');
+    ok(!grep { $_ eq 'adminMethod' } @$methods, 'admin method excluded for non-admin');
 };
 
 done_testing();

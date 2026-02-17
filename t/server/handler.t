@@ -77,6 +77,7 @@ sub new_obj {
     $args{store} = $self;
     $args{id} = $id;
     my $obj = $class->new(%args);
+    $obj->_init if $obj->can('_init');
     $self->{objects}{$id} = $obj;
     return $obj;
 }
@@ -170,9 +171,10 @@ BEGIN {
         $self->{_data}{plain_password} = $pass;
     }
     sub to_client_hash {
-        my $self = shift;
-        return { _objId => '_obj_' . $self->id, _class => 'User', handle => $self->{_data}{handle} };
+        my ($self, $session, $viewer) = @_;
+        return { handle => $self->{_data}{handle} };
     }
+    sub _client_class_name { return 'User'; }
     sub get_methods { return {} }
     sub get_field_access { return { handle => { public => 1 } } }
 
@@ -222,20 +224,22 @@ BEGIN {
         return $obj->authorize_method($method, $session, $user);
     }
 
-    sub get_connect_info {
+    sub get_connect_info_methods {
         my ($self, $session, $user) = @_;
-        return {
-            app        => $self->{_data}{app_name},
-            _objId     => '_obj_' . $self->id,
-            methods    => [sort keys %{$self->get_methods}],
-            publicVars => $self->get_public_vars,
-        };
+        return [sort keys %{$self->get_methods}];
+    }
+
+    sub _client_class_name {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        $class =~ s/^Yote::YapiServer::App:://;
+        $class =~ s/^Yote::YapiServer:://;
+        return $class;
     }
 
     sub to_client_hash {
         my ($self, $session) = @_;
-        $session->expose_object($self) if $session;
-        return { _objId => '_obj_' . $self->id, _class => 'App', app_name => $self->{_data}{app_name} };
+        return { app_name => $self->{_data}{app_name} };
     }
 
     $INC{'Yote/YapiServer/App/Base.pm'} = 1;
@@ -296,31 +300,35 @@ BEGIN {
         my $handle = $args->{handle} // $args->{email};
         my $password = $args->{password};
 
-        return { ok => 0, error => "handle/email required" } unless $handle;
-        return { ok => 0, error => "password required" } unless $password;
+        return (0, "handle/email required") unless $handle;
+        return (0, "password required") unless $password;
 
         my $user = $self->store->fetch_path('users', lc($handle));
-        return { ok => 0, error => "invalid credentials" } unless $user;
-        return { ok => 0, error => "invalid credentials" } unless $user->verify_password($password);
+        return (0, "invalid credentials") unless $user;
+        return (0, "invalid credentials") unless $user->verify_password($password);
 
         my $token = Yote::YapiServer::Session->generate_token();
         my $session = $self->store->new_obj('Yote::YapiServer::Session', token => $token, user => $user);
         $self->store->set_path('sessions', $token, $session);
 
-        return { ok => 1, token => $token, user => $user->to_client_hash };
+        # Return raw user object — Handler serializes it
+        return (1, $user, { token => $token });
     }
 
     sub logout {
         my ($self, $args, $context) = @_;
         my $session = $context->{session};
-        return { ok => 0, error => "not logged in" } unless $session;
+        return (0, "not logged in") unless $session;
         $self->store->del_path('sessions', $session->{_data}{token});
-        return { ok => 1 };
+        return (1);
     }
 
     sub createUser {
         my ($self, $args, $context) = @_;
-        return { ok => 1, token => 'new_user_token', user => { handle => $args->{handle} } };
+        # Simplified mock: create user and return like login
+        my $user = $self->store->new_obj('Yote::YapiServer::User', handle => $args->{handle});
+        my $token = 'new_user_token';
+        return (1, $user, { token => $token });
     }
 
     $INC{'Yote/YapiServer/Site.pm'} = 1;
@@ -416,8 +424,13 @@ subtest 'handle - connect success' => sub {
 
     my $data = decode_json($response);
     is($data->{ok}, 1, 'ok is 1');
-    is($data->{app}{app}, 'testapp', 'app name in response');
-    ok(grep { $_ eq 'hello' } @{$data->{app}{methods}}, 'hello method in methods list');
+    is($data->{resp}, 'r_app_testapp', 'resp is r_app_testapp (r prefix for reference)');
+    ok($data->{apps}{_app_testapp}, 'apps section has _app_testapp');
+    ok(grep({ $_ eq 'hello' } @{$data->{apps}{_app_testapp}}), 'hello method in app methods');
+    ok(!grep({ $_ eq 'secret' } @{$data->{apps}{_app_testapp}}), 'secret method excluded for anonymous');
+    ok($data->{token}, 'token always present');
+    ok($data->{objects}{_app_testapp}, 'app object in objects');
+    is($data->{objects}{_app_testapp}{data}{version}, 'v1.0', 'publicVars in app object data (v prefix)');
 };
 
 #----------------------------------------------------------------------
@@ -465,7 +478,8 @@ subtest 'handle - call public method on app' => sub {
 
     my $data = decode_json($response);
     is($data->{ok}, 1, 'ok is 1');
-    is($data->{result}, 'Hello, Bob', 'method result is correct');
+    is($data->{resp}, 'vHello, Bob', 'resp is correct (v prefix for value)');
+    ok($data->{token}, 'token always present');
 };
 
 subtest 'handle - call public method with default args' => sub {
@@ -482,7 +496,25 @@ subtest 'handle - call public method with default args' => sub {
 
     my $data = decode_json($response);
     is($data->{ok}, 1, 'ok is 1');
-    is($data->{result}, 'Hello, World', 'default arg used');
+    is($data->{resp}, 'vHello, World', 'default arg used (v prefix)');
+};
+
+subtest 'handle - call via _app_ target' => sub {
+    my ($store, $root, $app) = setup_store();
+
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => '_app_testapp',
+            method => 'hello',
+            args   => { name => 'Eve' },
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    is($data->{resp}, 'vHello, Eve', '_app_ target works (v prefix)');
 };
 
 subtest 'handle - call auth method without token' => sub {
@@ -522,7 +554,8 @@ subtest 'handle - call auth method with valid token' => sub {
 
     my $data = decode_json($response);
     is($data->{ok}, 1, 'ok is 1');
-    is($data->{result}, 'secret data', 'auth method returned result');
+    is($data->{resp}, 'vsecret data', 'auth method returned result (v prefix)');
+    is($data->{token}, 'valid_token', 'token returned matches session token');
 };
 
 subtest 'handle - call method on object by ID' => sub {
@@ -547,7 +580,7 @@ subtest 'handle - call method on object by ID' => sub {
 
     my $data = decode_json($response);
     is($data->{ok}, 1, 'ok is 1');
-    is($data->{result}, 'Hello, Alice', 'method called on object');
+    is($data->{resp}, 'vHello, Alice', 'method called on object (v prefix)');
 };
 
 subtest 'handle - call on non-exposed object denied' => sub {
@@ -640,10 +673,9 @@ subtest 'check_rate_limit - per_ip limiting' => sub {
     }
 
     # 6th request should be rate limited
-    my $result = Yote::YapiServer::Handler->check_rate_limit('createUser', '5.6.7.8', undef);
-    ok(defined $result, '6th request rate limited');
-    is($result->{ok}, 0, 'ok is 0');
-    like($result->{error}, qr/rate limit exceeded/, 'error mentions rate limit');
+    my ($ok, $error) = Yote::YapiServer::Handler->check_rate_limit('createUser', '5.6.7.8', undef);
+    is($ok, 0, 'ok is 0');
+    like($error, qr/rate limit exceeded/, 'error mentions rate limit');
 };
 
 subtest 'check_rate_limit - different IPs tracked separately' => sub {
@@ -662,13 +694,38 @@ subtest 'check_rate_limit - different IPs tracked separately' => sub {
 # Response formatting tests
 #----------------------------------------------------------------------
 
-subtest 'success_response - encodes JSON' => sub {
-    my $response = Yote::YapiServer::Handler->success_response({ ok => 1, data => 'test' });
+subtest 'success_response - new format with token' => sub {
+    my $session = Yote::YapiServer::Session->new(token => 'test_tok');
+    my $response = Yote::YapiServer::Handler->success_response('hello', {}, $session);
 
     ok(defined $response, 'response is defined');
     my $decoded = decode_json($response);
     is($decoded->{ok}, 1, 'ok is 1');
-    is($decoded->{data}, 'test', 'data preserved');
+    is($decoded->{resp}, 'hello', 'resp preserved');
+    is($decoded->{token}, 'test_tok', 'token from session');
+};
+
+subtest 'success_response - extra token overrides session' => sub {
+    my $session = Yote::YapiServer::Session->new(token => 'old_tok');
+    my $response = Yote::YapiServer::Handler->success_response('data', { token => 'new_tok' }, $session);
+
+    my $decoded = decode_json($response);
+    is($decoded->{token}, 'new_tok', 'extra token overrides session token');
+};
+
+subtest 'success_response - merges objects/classes/apps' => sub {
+    my $session = Yote::YapiServer::Session->new(token => 'tok');
+    my $extra = {
+        objects => { '_obj_1' => { _class => 'Foo', data => { x => 1 } } },
+        classes => { 'Foo' => ['bar'] },
+        apps    => { '_app_test' => ['hello'] },
+    };
+    my $response = Yote::YapiServer::Handler->success_response('ok', $extra, $session);
+
+    my $decoded = decode_json($response);
+    is($decoded->{objects}{'_obj_1'}{_class}, 'Foo', 'objects merged');
+    is_deeply($decoded->{classes}{Foo}, ['bar'], 'classes merged');
+    is_deeply($decoded->{apps}{_app_test}, ['hello'], 'apps merged');
 };
 
 subtest 'error_response - formats error' => sub {
@@ -702,6 +759,13 @@ subtest 'handle - login action success' => sub {
     my $data = decode_json($response);
     is($data->{ok}, 1, 'login ok');
     ok($data->{token}, 'token returned');
+    # resp is the user object ID with r prefix
+    like($data->{resp}, qr/^r_obj_\d+$/, 'resp is r-prefixed user object ID');
+    # strip the r prefix to look up in objects map
+    my $obj_id = substr($data->{resp}, 1);
+    ok($data->{objects}{$obj_id}, 'user object in objects map');
+    is($data->{objects}{$obj_id}{_class}, 'User', 'user class is User');
+    is($data->{objects}{$obj_id}{data}{handle}, 'vloginuser', 'user handle in data (v prefix)');
 };
 
 subtest 'handle - login with wrong password' => sub {
@@ -756,6 +820,83 @@ subtest 'handle - createUser action' => sub {
     my $data = decode_json($response);
     is($data->{ok}, 1, 'createUser ok');
     ok($data->{token}, 'token returned');
+};
+
+#----------------------------------------------------------------------
+# Token always present tests
+#----------------------------------------------------------------------
+
+subtest 'handle - token always present in success response' => sub {
+    my ($store) = setup_store();
+
+    # Even without providing a token, an anonymous session is created
+    my $response = Yote::YapiServer::Handler->handle(
+        store => $store,
+        body  => encode_json({
+            action => 'call',
+            target => 'testapp',
+            method => 'hello',
+        }),
+    );
+
+    my $data = decode_json($response);
+    is($data->{ok}, 1, 'ok is 1');
+    ok($data->{token}, 'token present even without providing one');
+};
+
+#----------------------------------------------------------------------
+# Serialization tests
+#----------------------------------------------------------------------
+
+subtest 'serialize_value - dedup objects' => sub {
+    my ($store) = setup_store();
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'ser_token');
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'seruser');
+
+    my $ctx = { objects => {}, classes => {} };
+
+    # Serialize same object twice
+    my $id1 = Yote::YapiServer::Handler->serialize_value($user, $ctx, $session, $user);
+    my $id2 = Yote::YapiServer::Handler->serialize_value($user, $ctx, $session, $user);
+
+    is($id1, $id2, 'same object returns same ID');
+    is($id1, 'r_obj_' . $user->id, 'returns r_obj_ ID string (r prefix)');
+    is(scalar keys %{$ctx->{objects}}, 1, 'object appears once in context');
+};
+
+subtest 'serialize_value - nested objects in hash' => sub {
+    my ($store) = setup_store();
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'ser_token2');
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'nested');
+
+    my $ctx = { objects => {}, classes => {} };
+    my $result = Yote::YapiServer::Handler->serialize_value(
+        { user => $user, count => 5 },
+        $ctx, $session, $user
+    );
+
+    is($result->{user}, 'r_obj_' . $user->id, 'object replaced with r-prefixed ID in hash');
+    is($result->{count}, 'v5', 'scalar gets v prefix');
+    ok($ctx->{objects}{'_obj_' . $user->id}, 'object accumulated in context');
+};
+
+subtest 'serialize_value - array of objects' => sub {
+    my ($store) = setup_store();
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'ser_token3');
+    my $u1 = $store->new_obj('Yote::YapiServer::User', handle => 'user1');
+    my $u2 = $store->new_obj('Yote::YapiServer::User', handle => 'user2');
+
+    my $ctx = { objects => {}, classes => {} };
+    my $result = Yote::YapiServer::Handler->serialize_value(
+        [$u1, $u2],
+        $ctx, $session, $u1
+    );
+
+    is(scalar @$result, 2, 'array has 2 elements');
+    is($result->[0], 'r_obj_' . $u1->id, 'first element is r-prefixed ID');
+    is($result->[1], 'r_obj_' . $u2->id, 'second element is r-prefixed ID');
+    is(scalar keys %{$ctx->{objects}}, 2, '2 objects in context');
+    ok($ctx->{classes}{User}, 'User class captured');
 };
 
 done_testing();

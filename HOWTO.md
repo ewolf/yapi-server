@@ -1,0 +1,453 @@
+# HOWTO: Building Apps with yapi-server
+
+Apps are defined in YAML and compiled to Perl with `compile-yaml.pl`. The YAML captures the structure -- columns, methods, access rules, serialization -- and the compiler generates the boilerplate Perl modules.
+
+## 1. Starting the Server
+
+```bash
+perl yapiserver.pl
+```
+
+The server starts on port 5001 by default. Configure with environment variables:
+
+```bash
+YAPI_PORT=3000 DATA_DIR=/path/to/data perl yapiserver.pl
+```
+
+On first run, the server creates the `data/` directory, initializes the SQLite database, creates tables for all registered app classes, and starts listening for connections.
+
+## 2. Creating an App
+
+Create a YAML file with `type: app`. Here's a complete todo-list app:
+
+```yaml
+# yaml/todo.yaml
+type: app
+package: Yote::YapiServer::App::Todo
+
+public_vars:
+  appName: Todo List
+  appVersion: 1.0.0
+
+cols:
+  items: '*ARRAY_*::Item'
+
+field_access:
+  items:
+    auth: 1
+
+methods:
+  listItems:
+    access: public
+    code: |
+      my ($self, $args, $session) = @_;
+      return $self->get_items // [];
+
+  addItem:
+    access: auth
+    code: |
+      my ($self, $args, $session) = @_;
+      my $user = $session->get_user;
+
+      my $text = $args->{text};
+      return { error => "text required" } unless $text;
+
+      my $item = $self->store->new_obj(
+          'Yote::YapiServer::App::Todo::Item',
+          text  => $text,
+          owner => $user,
+      );
+
+      push @{$self->get_items}, $item;
+      return $item;
+
+  removeItem:
+    access:
+      auth: 1
+      owner_only: 1
+    code: |
+      my ($self, $args, $session) = @_;
+      my $item = $args->{item};
+      my $items = $self->get_items;
+      @$items = grep { $_->id ne $item->id } @$items;
+      return { removed => 1 };
+
+objects:
+  Item:
+    cols:
+      text: VARCHAR(500)
+      owner: '*Yote::YapiServer::User'
+      done: TINYINT DEFAULT 0
+      created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+    field_access:
+      text: public
+      owner: public
+      done: public
+      created: public
+```
+
+The base class auto-generates `to_client_hash` from the `field_access` rules, so Item doesn't need to define one. The Handler's `serialize_value()` takes care of flattening objects into the `objects` map, adding class metadata, and exposing objects to the session.
+
+### YAML App Reference
+
+| Key | Description |
+|-----|-------------|
+| `type` | `app`, `object`, or `server` |
+| `package` | Full Perl package name for the generated class |
+| `base` | Base class (default: `Yote::YapiServer::App::Base`) |
+| `uses` | List of extra Perl modules to `use` |
+| `public_vars` | Key-value pairs sent to the client on `connect` |
+| `vars` | Package-level `our` scalar variables |
+| `cols` | Database column definitions (merged with base) |
+| `field_access` | Field visibility rules for serialization |
+| `methods` | Client-callable methods with access level and code |
+| `subs` | Internal utility methods (not exposed to clients) |
+| `objects` | Nested object/model definitions |
+
+### Column Types
+
+Columns use Yote::SQLObjectStore type syntax:
+
+```yaml
+cols:
+  name: VARCHAR(125)                          # simple scalar
+  count: INT DEFAULT 0                        # integer with default
+  items: '*ARRAY_*::Item'                     # array of objects (relative ref)
+  owner: '*Yote::YapiServer::User'             # reference to object (absolute)
+  settings: '*HASH<64>_Text'                  # hash of key => text
+```
+
+The `*::` prefix is shorthand for the current app's package. So in a `Yote::YapiServer::App::Todo` app, `*::Item` expands to `*Yote::YapiServer::App::Todo::Item`.
+
+### Access Levels
+
+```yaml
+methods:
+  getStats:
+    access: public          # no auth required
+
+  postMessage:
+    access: auth            # logged-in users only
+
+  clearAll:
+    access: admin_only      # admins only
+
+  deleteItem:
+    access:                 # compound access
+      auth: 1
+      owner_only: 1         # caller must own the target object
+```
+
+### Field Access (shorthand and hash forms)
+
+```yaml
+# Shorthand (single keyword)
+field_access:
+  title: public
+  email: owner_only
+  password: never
+  status: admin_only
+
+# Hash form (for compound rules)
+field_access:
+  messages:
+    auth: 1
+```
+
+### Method Signature
+
+Every method body receives the same arguments:
+
+```yaml
+code: |
+  my ($self, $args, $session) = @_;
+  # $self    - the app or object instance
+  # $args    - hashref of arguments from the client
+  # $session - current Session (undef for public methods without a token)
+  my $user = $session->get_user;  # logged-in user
+```
+
+### Nested Objects
+
+Define related models in the `objects` section. They are compiled as sub-packages of the app:
+
+```yaml
+objects:
+  Item:
+    cols:
+      owner: '*Yote::YapiServer::User'
+      text: VARCHAR(500)
+
+    field_access:
+      owner: public
+      text: public
+```
+
+The compiler auto-generates `to_client_hash` from `field_access` rules. To override it, define a custom one in `subs:`.
+
+### Ownership
+
+Apps are their own owners (`get_owner` returns `$self`). Nested objects should include an `owner` column for authorization. Name the column `owner` and AUTOLOAD provides `get_owner()` automatically:
+
+```yaml
+objects:
+  Item:
+    cols:
+      owner: '*Yote::YapiServer::User'
+      text: VARCHAR(500)
+```
+
+The `owner_only` access level uses `get_owner()` to check if the calling user owns the object.
+
+## 3. Compiling YAML to Perl
+
+```bash
+# Compile a single file
+perl bin/compile-yaml.pl yaml/todo.yaml lib/
+
+# Compile an entire directory
+perl bin/compile-yaml.pl yaml/ lib/
+```
+
+This generates `.pm` files under the output directory, matching the package path. For the todo example above, it produces `lib/Yote/YapiServer/App/Todo.pm` containing the app class and nested `Todo::Item` package.
+
+## 4. Registering Your App
+
+### Server YAML
+
+Create a server YAML to register your apps:
+
+```yaml
+# yaml/myserver.yaml
+type: server
+package: MyProject::Site
+base: Yote::YapiServer::Site
+
+uses:
+  - Yote::YapiServer::App::Todo
+
+apps:
+  todo: Yote::YapiServer::App::Todo
+```
+
+Compile it and pass the generated class as `root_package` when starting the server:
+
+```perl
+# myserver.pl
+my $server = Yote::YapiServer->new(
+    port         => 5001,
+    data_dir     => 'data',
+    root_package => 'MyProject::Site',
+    lib_paths    => ['lib'],
+);
+$server->run;
+```
+
+The server YAML inherits the base Site's `%INSTALLED_APPS`, so built-in apps like `example` remain available alongside your new ones.
+
+### Direct Registration (no server YAML)
+
+Alternatively, add your app directly to `%INSTALLED_APPS` in `lib/Yote/YapiServer/Site.pm`:
+
+```perl
+our %INSTALLED_APPS = (
+    example => 'Yote::YapiServer::App::Example',
+    todo    => 'Yote::YapiServer::App::Todo',
+);
+```
+
+## 5. Client-Side Usage
+
+Include `yapi-provider.js` in your page and use the `AppProvider` class.
+
+### Connecting to an App
+
+```javascript
+const provider = new AppProvider('/yapi');
+const app = await provider.connect('todo');
+
+// Public vars from the YAML are available as properties
+console.log(app.appName);     // "Todo List"
+console.log(app.appVersion);  // "1.0.0"
+```
+
+The `connect()` call returns a proxy object with method stubs for all methods the current user is allowed to call. The available methods update based on login state -- reconnect after login to get authenticated method stubs.
+
+### Calling Methods
+
+Method stubs are async functions that send the RPC call and return the result:
+
+```javascript
+// Public method -- works without login
+const items = await app.listItems();
+
+// Authenticated method -- requires login first
+const newItem = await app.addItem({ text: 'Buy groceries' });
+```
+
+### Working with Returned Objects
+
+The server returns a flat response with objects deduplicated in an `objects` map. The `AppProvider` automatically resolves object references, so returned objects have `_objId`, `_class`, data fields, and a `_call()` method:
+
+```javascript
+const item = await app.addItem({ text: 'Buy groceries' });
+
+console.log(item._objId);   // "_obj_42"
+console.log(item._class);   // "Item"
+console.log(item.text);     // "Buy groceries"
+
+// Call a method on the returned object
+await item._call('toggleDone');
+```
+
+When passing objects as arguments, send the `_objId` string. The server resolves it to the actual Perl object (and validates that the session has access):
+
+```javascript
+await app.removeItem({ item: item._objId });
+```
+
+## 6. Authentication
+
+### Creating an Account
+
+```javascript
+const result = await provider.createUser({
+    handle: 'alice',
+    email: 'alice@example.com',
+    password: 'secret123'
+});
+
+if (result.ok) {
+    // Auto-logged in after registration
+    console.log(provider.getUser().handle);  // "alice"
+}
+```
+
+### Logging In
+
+```javascript
+const result = await provider.login({
+    handle: 'alice',
+    password: 'secret123'
+});
+
+if (result.ok) {
+    // Token stored in localStorage automatically
+    // Reconnect to get authenticated method stubs
+    const app = await provider.connect('todo');
+}
+```
+
+### Checking Login State
+
+```javascript
+if (provider.isLoggedIn()) {
+    const user = provider.getUser();
+    console.log(user.handle);
+}
+```
+
+### Logging Out
+
+```javascript
+await provider.logout();
+// Token cleared, object cache cleared
+```
+
+The token persists in `localStorage` across page reloads. On page load, if a token exists, include it with your connect call and the server will restore the session.
+
+## 7. Custom Serialization
+
+For nested objects, define `to_client_hash` to control what data fields the client receives. Return **only data fields** — no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking:
+
+```yaml
+objects:
+  Story:
+    cols:
+      owner: '*Yote::YapiServer::User'
+      sections: '*ARRAY_*::Section'
+      completed: TINYINT DEFAULT 0
+
+    subs:
+      to_client_hash: |
+        my ($self, $session, $viewer) = @_;
+
+        my %result = (
+            completed => $self->get_completed ? 1 : 0,
+            owner     => $self->get_owner,
+        );
+
+        # Only show full content if the story is finished
+        if ($self->get_completed) {
+            $result{sections} = $self->get_sections;
+        } else {
+            my $last = $self->get_sections->[-1];
+            $result{hint} = substr($last->get_text, -200);
+        }
+
+        return \%result;
+```
+
+Raw objects returned as values (like `owner` or `sections` above) are automatically serialized by the Handler into the flat `objects` map and replaced with `r_obj_ID` references. Scalar values are prefixed with `v` (e.g., `"vHello"`) to distinguish them from object references.
+
+If no `to_client_hash` is provided, the compiler generates one automatically using the `field_access` rules.
+
+## 8. Package Variables
+
+Use `vars` for package-level constants that methods can reference:
+
+```yaml
+vars:
+  SECTIONS_TO_COMPLETE: 5
+  VISIBLE_CHARS: 200
+
+methods:
+  startStory:
+    access: auth
+    code: |
+      my ($self, $args, $session) = @_;
+      ...
+      my $story = $self->store->new_obj(
+          'MyApp::Story',
+          sections_needed => $SECTIONS_TO_COMPLETE,
+      );
+```
+
+These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
+
+## 9. Walkthrough: The Example App
+
+The built-in example app (`yaml/example.yaml`) is a simple message board. Here's the full workflow:
+
+**Compile and start:**
+```bash
+perl bin/compile-yaml.pl yaml/example.yaml lib/
+perl yapiserver.pl
+```
+
+**Use from JavaScript:**
+```javascript
+const provider = new AppProvider('/yapi');
+const app = await provider.connect('example');
+
+// Public methods -- no login needed
+const greeting = await app.hello({ name: 'World' });
+// => "Hello, World!"
+
+const stats = await app.getStats();
+// => { messageCount: 5, appVersion: "1.0.0" }
+
+// Login, then use authenticated methods
+await provider.login({ handle: 'alice', password: 'secret123' });
+
+const msg = await app.postMessage({ text: 'Hello everyone!' });
+// => { _objId: "_obj_42", _class: "Message", text: "Hello everyone!", author: { _objId: "_obj_5", ... } }
+
+const { messages, total } = await app.getMessages({ limit: 10, offset: 0 });
+
+// Admin-only
+await app.clearMessages();
+```
+
+See `yaml/example.yaml` for the full YAML source and `yaml/corpse.yaml` for a more complex example with multiple object types, custom serialization, and package variables.

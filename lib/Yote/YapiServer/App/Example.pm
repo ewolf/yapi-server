@@ -69,7 +69,7 @@ sub postMessage {
     my $store = $self->store;
     my $message = $store->new_obj(
         'Yote::YapiServer::App::Example::Message',
-        author => $user,
+        owner => $user,
         text   => $text,
     );
 
@@ -124,13 +124,13 @@ use warnings;
 use base 'Yote::SQLObjectStore::BaseObj';
 
 our %cols = (
-    author  => '*Yote::YapiServer::User',
+    owner   => '*Yote::YapiServer::User',
     text    => 'TEXT',
     created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
 );
 
 our %FIELD_ACCESS = (
-    author  => { public => 1 },
+    owner   => { public => 1 },
     text    => { public => 1 },
     created => { public => 1 },
 );
@@ -142,36 +142,25 @@ our %METHODS = (
 sub get_field_access { return \%FIELD_ACCESS; }
 sub get_methods { return \%METHODS; }
 
-sub get_owner {
-    my ($self) = @_;
-    return $self->get_author;
-}
-
 sub to_client_hash {
     my ($self, $session, $viewer) = @_;
-
-    my %result = (
-        _objId  => "_obj_" . $self->id,
-        _class  => 'Message',
-        text    => $self->get_text,
-        created => $self->get_created,
-    );
-
-    # Include author info
-    my $author = $self->get_author;
-    if ($author) {
-        $result{author} = {
-            _objId => "_obj_" . $author->id,
-            _class => 'User',
-            handle => $author->get_handle,
-        };
-        $session->expose_object($author) if $session;
+    my %result;
+    my $field_access = $self->get_field_access;
+    my $is_owner = $viewer && $self->can('get_owner') &&
+                   $self->get_owner && $self->get_owner->id eq $viewer->id;
+    my $is_admin = $viewer && $viewer->get_is_admin;
+    for my $field (keys %$field_access) {
+        my $rule = $field_access->{$field};
+        next if $rule->{never};
+        next if $rule->{owner_only} && !$is_owner && !$is_admin;
+        next if $rule->{admin_only} && !$is_admin;
+        my $getter = "get_$field";
+        $result{$field} = $self->$getter if $self->can($getter);
     }
-
-    $session->expose_object($self) if $session;
-
     return \%result;
 }
+
+sub _client_class_name { return 'Message'; }
 
 1;
 

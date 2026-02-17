@@ -116,16 +116,23 @@ sub authorize_object_method {
 }
 
 #----------------------------------------------------------------------
+# Initialization — apps are their own owners
+#----------------------------------------------------------------------
+
+sub _init {
+    my $self = shift;
+    $self->set_owner($self);
+    return $self;
+}
+
+#----------------------------------------------------------------------
 # Serialization
 #----------------------------------------------------------------------
 
 sub to_client_hash {
     my ($self, $session, $viewer) = @_;
 
-    my %result = (
-        _objId => "_obj_" . $self->id,
-        _class => $self->_client_class_name,
-    );
+    my %result;
 
     my $field_access = $self->get_field_access;
     my $is_owner = $viewer && $self->can('get_owner') &&
@@ -141,13 +148,9 @@ sub to_client_hash {
 
         my $getter = "get_$field";
         if ($self->can($getter)) {
-            my $value = $self->$getter;
-            $result{$field} = $self->_serialize_value($value, $session, $viewer);
+            $result{$field} = $self->$getter;
         }
     }
-
-    # Expose this object to the session
-    $session->expose_object($self) if $session;
 
     return \%result;
 }
@@ -161,35 +164,11 @@ sub _client_class_name {
     return $class;
 }
 
-sub _serialize_value {
-    my ($self, $value, $session, $viewer) = @_;
-
-    return undef unless defined $value;
-
-    # Object reference
-    if (ref($value) && $value->can('to_client_hash')) {
-        return $value->to_client_hash($session, $viewer);
-    }
-
-    # Array of objects
-    if (ref($value) eq 'ARRAY') {
-        return [ map { $self->_serialize_value($_, $session, $viewer) } @$value ];
-    }
-
-    # Hash
-    if (ref($value) eq 'HASH') {
-        return { map { $_ => $self->_serialize_value($value->{$_}, $session, $viewer) } keys %$value };
-    }
-
-    # Scalar
-    return $value;
-}
-
 #----------------------------------------------------------------------
 # Connection metadata (what client receives on connect)
 #----------------------------------------------------------------------
 
-sub get_connect_info {
+sub get_connect_info_methods {
     my ($self, $session, $user) = @_;
 
     my $methods = $self->get_methods;
@@ -216,12 +195,7 @@ sub get_connect_info {
         }
     }
 
-    return {
-        app        => $self->get_app_name,
-        _objId     => "_obj_" . $self->id,
-        methods    => \@available_methods,
-        publicVars => $self->get_public_vars,
-    };
+    return \@available_methods;
 }
 
 1;

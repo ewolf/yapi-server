@@ -72,14 +72,14 @@ methods:
       # Create first section
       my $section = $store->new_obj(
           'Madyote::App::ExquisiteCorpse::Section',
-          author => $user,
-          text   => $text,
+          owner => $user,
+          text  => $text,
       );
 
       # Create story
       my $story = $store->new_obj(
           'Madyote::App::ExquisiteCorpse::Story',
-          creator       => $user,
+          owner         => $user,
           last_author   => $user,
           sections_needed => $SECTIONS_TO_COMPLETE,
       );
@@ -117,15 +117,12 @@ methods:
           $hint = "..." . $hint if length($last_section->get_text) > $VISIBLE_CHARS;
 
           push @available, {
-              _objId         => "_obj_" . $story->id,
-              _class         => 'Story',
+              story          => $story,
               sectionCount   => scalar(@$sections),
               sectionsNeeded => $story->get_sections_needed,
               hint           => $hint,
               createdAt      => $story->get_created,
           };
-
-          $session->expose_object($story);
       }
 
       return {
@@ -167,8 +164,8 @@ methods:
       # Create new section
       my $section = $store->new_obj(
           'Madyote::App::ExquisiteCorpse::Section',
-          author => $user,
-          text   => $text,
+          owner => $user,
+          text  => $text,
       );
 
       push @{$story->get_sections}, $section;
@@ -205,11 +202,11 @@ methods:
 
       # Check in-progress stories
       for my $story (@{$self->get_stories_in_progress // []}) {
-          if ($story->get_creator->id eq $user->id) {
+          if ($story->get_owner->id eq $user->id) {
               push @started, $story;
           }
           for my $section (@{$story->get_sections}) {
-              if ($section->get_author->id eq $user->id) {
+              if ($section->get_owner->id eq $user->id) {
                   push @contributed, $story unless grep { $_->id eq $story->id } @contributed;
                   last;
               }
@@ -218,11 +215,11 @@ methods:
 
       # Check completed stories
       for my $story (@{$self->get_stories_completed // []}) {
-          if ($story->get_creator->id eq $user->id) {
+          if ($story->get_owner->id eq $user->id) {
               push @started, $story;
           }
           for my $section (@{$story->get_sections}) {
-              if ($section->get_author->id eq $user->id) {
+              if ($section->get_owner->id eq $user->id) {
                   push @contributed, $story unless grep { $_->id eq $story->id } @contributed;
                   last;
               }
@@ -237,7 +234,7 @@ methods:
 objects:
   Story:
     cols:
-      creator: '*Yote::YapiServer::User'
+      owner: '*Yote::YapiServer::User'
       last_author: '*Yote::YapiServer::User'
       sections: '*ARRAY_*::Section'
       sections_needed: INT DEFAULT 5
@@ -245,85 +242,41 @@ objects:
       created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 
     field_access:
-      creator: public
+      owner: public
       last_author: public
       sections: public
       sections_needed: public
       completed: public
       created: public
 
-    owner: creator
+    subs:
+      to_client_hash: |
+        my ($self, $session, $viewer) = @_;
 
-    to_client_hash: |
-      my ($self, $session, $viewer) = @_;
+        my $sections = $self->get_sections // [];
 
-      my $sections = $self->get_sections // [];
+        my %result = (
+            sectionCount   => scalar(@$sections),
+            sectionsNeeded => $self->get_sections_needed,
+            completed      => $self->get_completed ? 1 : 0,
+            created        => $self->get_created,
+            owner          => $self->get_owner,
+        );
 
-      my %result = (
-          _objId         => "_obj_" . $self->id,
-          _class         => 'Story',
-          sectionCount   => scalar(@$sections),
-          sectionsNeeded => $self->get_sections_needed,
-          completed      => $self->get_completed ? 1 : 0,
-          created        => $self->get_created,
-      );
+        # Only include full sections if story is completed
+        if ($self->get_completed) {
+            $result{sections} = $sections;
+        }
 
-      # Creator info
-      my $creator = $self->get_creator;
-      if ($creator) {
-          $result{creator} = {
-              _objId => "_obj_" . $creator->id,
-              _class => 'User',
-              handle => $creator->get_handle,
-          };
-          $session->expose_object($creator) if $session;
-      }
-
-      # Only include full sections if story is completed
-      if ($self->get_completed) {
-          $result{sections} = [];
-          for my $section (@$sections) {
-              push @{$result{sections}}, $section->to_client_hash($session, $viewer);
-          }
-      }
-
-      $session->expose_object($self) if $session;
-
-      return \%result;
+        return \%result;
 
   Section:
     cols:
-      author: '*Yote::YapiServer::User'
+      owner: '*Yote::YapiServer::User'
       text: TEXT
       created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 
     field_access:
-      author: public
+      owner: public
       text: public
       created: public
-
-    owner: author
-
-    to_client_hash: |
-      my ($self, $session, $viewer) = @_;
-
-      my %result = (
-          _objId  => "_obj_" . $self->id,
-          _class  => 'Section',
-          text    => $self->get_text,
-          created => $self->get_created,
-      );
-
-      my $author = $self->get_author;
-      if ($author) {
-          $result{author} = {
-              _objId => "_obj_" . $author->id,
-              _class => 'User',
-              handle => $author->get_handle,
-          };
-          $session->expose_object($author) if $session;
-      }
-
-      $session->expose_object($self) if $session;
-
-      return \%result;

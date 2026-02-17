@@ -41,6 +41,33 @@ our %METHODS = (
 sub get_field_access { return \%FIELD_ACCESS; }
 sub get_methods { return \%METHODS; }
 
+sub _client_class_name { return 'User'; }
+
+sub to_client_hash {
+    my ($self, $session, $viewer) = @_;
+
+    my %result;
+
+    my $field_access = $self->get_field_access;
+    my $is_owner = $viewer && $viewer->id eq $self->id;
+    my $is_admin = $viewer && $viewer->get_is_admin;
+
+    for my $field (keys %$field_access) {
+        my $rule = $field_access->{$field};
+
+        next if $rule->{never};
+        next if $rule->{owner_only} && !$is_owner && !$is_admin;
+        next if $rule->{admin_only} && !$is_admin;
+
+        my $getter = "get_$field";
+        if ($self->can($getter)) {
+            $result{$field} = $self->$getter;
+        }
+    }
+
+    return \%result;
+}
+
 #----------------------------------------------------------------------
 # Client-callable methods
 #----------------------------------------------------------------------

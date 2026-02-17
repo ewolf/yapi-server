@@ -42,7 +42,7 @@ methods:
       my $store = $self->store;
       my $message = $store->new_obj(
           'Yote::YapiServer::App::Example::Message',
-          author => $user,
+          owner => $user,
           text   => $text,
       );
 
@@ -84,38 +84,11 @@ methods:
 objects:
   Message:
     cols:
-      author: '*Yote::YapiServer::User'
+      owner: '*Yote::YapiServer::User'
       text: TEXT
       created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 
     field_access:
-      author: public
+      owner: public
       text: public
       created: public
-
-    owner: author
-
-    to_client_hash: |
-      my ($self, $session, $viewer) = @_;
-
-      my %result = (
-          _objId  => "_obj_" . $self->id,
-          _class  => 'Message',
-          text    => $self->get_text,
-          created => $self->get_created,
-      );
-
-      # Include author info
-      my $author = $self->get_author;
-      if ($author) {
-          $result{author} = {
-              _objId => "_obj_" . $author->id,
-              _class => 'User',
-              handle => $author->get_handle,
-          };
-          $session->expose_object($author) if $session;
-      }
-
-      $session->expose_object($self) if $session;
-
-      return \%result;

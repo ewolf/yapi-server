@@ -180,9 +180,7 @@ sub login {
     # Expose user to session
     $session->expose_object($user);
 
-    return 1,
-        $user->to_client_hash($session, $user),
-        { token => $token };
+    return 1, $user, { token => $token };
 }
 
 sub logout {
