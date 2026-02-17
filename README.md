@@ -164,11 +164,38 @@ Rate limits are enforced in-memory by Handler.pm and reset on server restart.
 ## Quick Start
 
 ```bash
+# Scaffold a new project
+perl yapi.pl init myproject
+
 # Start both API and page servers (default ports 5001 and 5000)
 perl yapi.pl
 
 # Or with custom settings
 perl yapi.pl --port 3000 --data-dir /tmp/mydata --www-port 4000
 ```
+
+### `yapi.pl init [directory]`
+
+Creates a project skeleton with all the standard directories and starter files:
+
+```
+myproject/
+├── config/                 # Server config files
+├── webroot/                # Web server root (compiled output + static files)
+│   └── js/
+│       ├── spiderpup.js    # Client-side runtime (copied)
+│       └── yapi-provider.js # API client (copied)
+├── lib/                    # Compiled Perl modules
+├── spiderpup/
+│   ├── pages/              # Page YAML definitions
+│   │   └── index.yaml      # Starter page
+│   └── recipes/            # Reusable component YAMLs
+└── yapi/
+    ├── site.yaml           # Server definition (inherits Yote::YapiServer::Site)
+    ├── apps/               # App YAMLs (inherit Yote::YapiServer::App::Base)
+    └── modules/            # Object YAMLs (inherit Yote::SQLObjectStore::SQLite::Obj)
+```
+
+Safe to re-run — skips existing directories and YAML files, always refreshes JS files.
 
 See [HOWTO.md](HOWTO.md) for a step-by-step guide to building apps.

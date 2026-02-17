@@ -53,6 +53,7 @@ sub compile {
 #======================================================================
 sub compile_app {
     my ($yaml) = @_;
+    merge_method_shorthands($yaml);
     my $pkg = $yaml->{package};
     my $base = $yaml->{base} // 'Yote::YapiServer::App::Base';
 
@@ -253,6 +254,7 @@ sub compile_app {
 #======================================================================
 sub compile_object {
     my ($yaml) = @_;
+    merge_method_shorthands($yaml);
     my $pkg = $yaml->{package};
     my $base = $yaml->{base} // 'Yote::SQLObjectStore::BaseObj';
 
@@ -404,6 +406,7 @@ sub compile_server {
 #======================================================================
 sub compile_nested_object {
     my ($obj_pkg, $def, $parent_pkg) = @_;
+    merge_method_shorthands($def);
     my @out;
 
     push @out, "package $obj_pkg;";
@@ -496,6 +499,26 @@ sub compile_nested_object {
 #======================================================================
 # Helpers
 #======================================================================
+
+# Merge methods_public and methods_auth into methods with implicit access
+sub merge_method_shorthands {
+    my ($yaml) = @_;
+    for my $key (qw(methods_public methods_auth)) {
+        next unless $yaml->{$key};
+        my $access = $key eq 'methods_public' ? 'public' : 'auth';
+        $yaml->{methods} //= {};
+        for my $name (keys %{$yaml->{$key}}) {
+            my $def = $yaml->{$key}{$name};
+            # Accept bare code string or hash with code key
+            if (!ref $def) {
+                $def = { code => $def };
+            }
+            $def->{access} //= $access;
+            $yaml->{methods}{$name} = $def;
+        }
+        delete $yaml->{$key};
+    }
+}
 
 # Expand relative package references: *::Foo -> *Parent::Package::Foo
 # Only expands when * is immediately followed by :: (relative ref)

@@ -2,7 +2,26 @@
 
 Apps are defined in YAML and compiled to Perl with `yapi.pl compile`. The YAML captures the structure -- columns, methods, access rules, serialization -- and the compiler generates the boilerplate Perl modules.
 
-## 1. Starting the Server
+## 1. Setting Up a Project
+
+Scaffold a new project directory:
+
+```bash
+perl yapi.pl init myproject
+cd myproject
+```
+
+This creates the standard layout with starter files:
+
+- `webroot/js/` — `spiderpup.js` and `yapi-provider.js` (copied from repos)
+- `spiderpup/pages/index.yaml` — starter page
+- `yapi/site.yaml` — server definition (inherits `Yote::YapiServer::Site`)
+- `yapi/apps/` — put app YAML definitions here
+- `yapi/modules/` — put object YAML definitions here
+- `lib/` — compiled Perl modules go here
+- `config/` — server config files
+
+## 2. Starting the Server
 
 ```bash
 perl yapi.pl
@@ -16,7 +35,7 @@ perl yapi.pl --port 3000 --data-dir /path/to/data --www-port 4000
 
 On first run, the server creates the `data/` directory, initializes the SQLite database, creates tables for all registered app classes, and starts listening for connections.
 
-## 2. Creating an App
+## 3. Creating an App
 
 Create a YAML file with `type: app`. Here's a complete todo-list app:
 
@@ -36,15 +55,13 @@ field_access:
   items:
     auth: 1
 
-methods:
-  listItems:
-    access: public
-    code: |
-      my ($self, $args, $session) = @_;
-      return $self->get_items // [];
+methods_public:
+  listItems: |
+    my ($self, $args, $session) = @_;
+    return $self->get_items // [];
 
+methods_auth:
   addItem:
-    access: auth
     code: |
       my ($self, $args, $session) = @_;
       my $user = $session->get_user;
@@ -61,6 +78,7 @@ methods:
       push @{$self->get_items}, $item;
       return $item;
 
+methods:
   removeItem:
     access:
       auth: 1
@@ -102,6 +120,8 @@ The base class auto-generates `to_client_hash` from the `field_access` rules, so
 | `cols` | Database column definitions (merged with base) |
 | `field_access` | Field visibility rules for serialization |
 | `methods` | Client-callable methods with access level and code |
+| `methods_public` | Shorthand for methods with `access: public` |
+| `methods_auth` | Shorthand for methods with `access: auth` |
 | `subs` | Internal utility methods (not exposed to clients) |
 | `objects` | Nested object/model definitions |
 
@@ -138,6 +158,38 @@ methods:
       auth: 1
       owner_only: 1         # caller must own the target object
 ```
+
+### Method Shorthand Keys
+
+Instead of repeating `access: public` or `access: auth` on every method, you can group methods under `methods_public` or `methods_auth`. The `methods` key still works for other access levels or when you need compound access rules. All three can be used together.
+
+```yaml
+methods_public:
+  hello:
+    code: |
+      my ($self, $args, $session) = @_;
+      return "Hello!";
+
+  # Bare string shorthand (value is the code body directly)
+  getStats: |
+    my ($self, $args, $session) = @_;
+    return { version => $PUBLIC_VARS{appVersion} };
+
+methods_auth:
+  postMessage:
+    code: |
+      my ($self, $args, $session) = @_;
+      return $args->{text};
+
+methods:
+  clearAll:
+    access: admin_only
+    code: |
+      my ($self, $args, $session) = @_;
+      return { cleared => 1 };
+```
+
+Methods under `methods_public` get `access: public`, methods under `methods_auth` get `access: auth`. You can still override `access` on individual methods within those sections if needed.
 
 ### Field Access (shorthand and hash forms)
 
@@ -200,7 +252,7 @@ objects:
 
 The `owner_only` access level uses `get_owner()` to check if the calling user owns the object.
 
-## 3. Compiling YAML to Perl
+## 4. Compiling YAML to Perl
 
 ```bash
 # Compile a single file
@@ -212,7 +264,7 @@ perl yapi.pl compile yaml/ lib/
 
 This generates `.pm` files under the output directory, matching the package path. For the todo example above, it produces `lib/Yote/YapiServer/App/Todo.pm` containing the app class and nested `Todo::Item` package.
 
-## 4. Registering Your App
+## 5. Registering Your App
 
 ### Server YAML
 
@@ -257,7 +309,7 @@ our %INSTALLED_APPS = (
 );
 ```
 
-## 5. Client-Side Usage
+## 6. Client-Side Usage
 
 Include `yapi-provider.js` in your page and use the `AppProvider` class.
 
@@ -307,7 +359,7 @@ When passing objects as arguments, send the `_objId` string. The server resolves
 await app.removeItem({ item: item._objId });
 ```
 
-## 6. Authentication
+## 7. Authentication
 
 ### Creating an Account
 
@@ -357,7 +409,7 @@ await provider.logout();
 
 The token persists in `localStorage` across page reloads. On page load, if a token exists, include it with your connect call and the server will restore the session.
 
-## 7. Custom Serialization
+## 8. Custom Serialization
 
 For nested objects, define `to_client_hash` to control what data fields the client receives. Return **only data fields** — no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking:
 
@@ -393,7 +445,7 @@ Raw objects returned as values (like `owner` or `sections` above) are automatica
 
 If no `to_client_hash` is provided, the compiler generates one automatically using the `field_access` rules.
 
-## 8. Package Variables
+## 9. Package Variables
 
 Use `vars` for package-level constants that methods can reference:
 
@@ -416,7 +468,7 @@ methods:
 
 These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
 
-## 9. Walkthrough: The Example App
+## 10. Walkthrough: The Example App
 
 The built-in example app (`yaml/example.yaml`) is a simple message board. Here's the full workflow:
 
