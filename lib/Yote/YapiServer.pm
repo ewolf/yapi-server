@@ -12,34 +12,54 @@ use Yote::YapiServer::Handler;
 
 sub new {
     my ($class, %args) = @_;
+    my $db = $args{db} // { type => 'SQLite', data_dir => $args{data_dir} // 'data' };
     return bless {
         port         => $args{port}         // 5001,
-        data_dir     => $args{data_dir}     // 'data',
+        db           => $db,
         root_package => $args{root_package} // 'Yote::YapiServer::Site',
         lib_paths    => $args{lib_paths}    // [],
         endpoint     => $args{endpoint}     // '/yapi',
     }, $class;
 }
 
+sub _new_store {
+    my ($self) = @_;
+    my $db = $self->{db};
+    my $type = $db->{type} // 'SQLite';
+
+    if ($type eq 'SQLite') {
+        my $data_dir = $db->{data_dir} // 'data';
+        mkdir $data_dir unless -d $data_dir;
+        return Yote::SQLObjectStore->new(
+            'SQLite',
+            BASE_DIRECTORY => $data_dir,
+            root_package   => $self->{root_package},
+        );
+    }
+    elsif ($type eq 'MariaDB') {
+        return Yote::SQLObjectStore->new(
+            'MariaDB',
+            dbname       => $db->{dbname},
+            username     => $db->{username},
+            password     => $db->{password},
+            root_package => $self->{root_package},
+        );
+    }
+    else {
+        die "Unknown db type: $type (expected SQLite or MariaDB)\n";
+    }
+}
+
 sub run {
     my ($self) = @_;
 
-    my $data_dir     = $self->{data_dir};
     my $port         = $self->{port};
     my $root_package = $self->{root_package};
     my $endpoint     = $self->{endpoint};
 
-    # Ensure data directory exists
-    mkdir $data_dir unless -d $data_dir;
+    print "Initializing database ($self->{db}{type})\n";
 
-    print "Initializing database in $data_dir\n";
-
-    # Initialize SQLite store
-    my $store = Yote::SQLObjectStore->new(
-        'SQLite',
-        BASE_DIRECTORY => $data_dir,
-        root_package   => $root_package,
-    );
+    my $store = $self->_new_store;
 
     # Check if tables need updating
     if ($store->needs_table_updates(@{$self->{lib_paths}})) {
@@ -84,11 +104,7 @@ sub run {
             $listener->close;
 
             # Reconnect to database in child
-            my $child_store = Yote::SQLObjectStore->new(
-                'SQLite',
-                BASE_DIRECTORY => $data_dir,
-                root_package   => $root_package,
-            );
+            my $child_store = $self->_new_store;
             $child_store->open;
 
             eval {
@@ -209,7 +225,7 @@ Yote::YapiServer - HTTP server for Yote API
 
     my $server = Yote::YapiServer->new(
         port         => 5001,
-        data_dir     => '/path/to/data',
+        db           => { type => 'SQLite', data_dir => 'data' },
         root_package => 'Yote::YapiServer::Site',
         lib_paths    => ['lib'],
         endpoint     => '/yapi',
@@ -227,10 +243,17 @@ request processing to Yote::YapiServer::Handler.
 =head2 new(%args)
 
     port         - Port to listen on (default: 5001)
-    data_dir     - Directory for SQLite database (default: 'data')
+    db           - Database config hash (see below)
     root_package - Root database object class (default: 'Yote::YapiServer::Site')
     lib_paths    - Array of lib paths for table discovery
     endpoint     - API endpoint path (default: '/yapi')
+
+    db keys:
+      type     - 'SQLite' or 'MariaDB' (default: 'SQLite')
+      data_dir - Directory for SQLite files (default: 'data')
+      dbname   - MariaDB database name
+      username - MariaDB username
+      password - MariaDB password
 
 =head1 METHODS
 

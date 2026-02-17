@@ -8,6 +8,7 @@ use File::Copy;
 use File::Path qw(make_path);
 use File::Spec;
 use Getopt::Long;
+use YAML;
 
 # Add lib paths
 my $script_dir = dirname(__FILE__);
@@ -64,13 +65,31 @@ elsif ($subcommand eq 'init') {
     init_project($target);
 }
 elsif ($subcommand eq '') {
+    my $config_file = '';
     # Default: dual-server mode
     GetOptions(
+        'config=s'    => \$config_file,
         'port=i'      => \$port,
         'data-dir=s'  => \$data_dir,
         'www-port=i'  => \$www_port,
         'base-path=s' => \$base_path,
-    ) or die "Usage: $0 [--port PORT] [--data-dir PATH] [--www-port PORT] [--base-path PATH]\n";
+    ) or die "Usage: $0 [--config FILE] [--port PORT] [--data-dir PATH] [--www-port PORT] [--base-path PATH]\n";
+
+    # Load config file (look for config/yapi.yaml by default)
+    $config_file ||= 'config/yapi.yaml' if -f 'config/yapi.yaml';
+    my $config = {};
+    if ($config_file && -f $config_file) {
+        $config = YAML::LoadFile($config_file);
+        print "Loaded config from $config_file\n";
+    }
+
+    # Build db config: CLI flags override config file
+    my $db = $config->{db} // {};
+    $db->{type} //= 'SQLite';
+    if ($data_dir ne $ENV{DATA_DIR} || !$db->{data_dir}) {
+        # CLI --data-dir overrides config
+        $db->{data_dir} = $data_dir;
+    }
 
     require Yote::Spiderpup;
     require Yote::YapiServer;
@@ -99,7 +118,7 @@ elsif ($subcommand eq '') {
 
     my $server = Yote::YapiServer->new(
         port      => $port,
-        data_dir  => $data_dir,
+        db        => $db,
         lib_paths => [
             File::Spec->catdir($script_dir, 'lib'),
         ],
@@ -119,6 +138,7 @@ sub init_project {
 
     my @dirs = qw(
         config
+        data
         webroot
         webroot/js
         lib
@@ -187,6 +207,25 @@ html: |
 YAML
         close $fh;
         print "  created spiderpup/pages/index.yaml\n";
+    }
+
+    # Create starter config
+    my $config_yaml = File::Spec->catfile($target, 'config', 'yapi.yaml');
+    unless (-f $config_yaml) {
+        open my $fh, '>', $config_yaml or die "Cannot create $config_yaml: $!\n";
+        print $fh <<'YAML';
+# Database configuration
+db:
+  type: SQLite            # SQLite or MariaDB
+  data_dir: data          # SQLite: directory for database files
+
+  # MariaDB settings (used when type is MariaDB):
+  # dbname: myproject
+  # username: dbuser
+  # password: dbpass
+YAML
+        close $fh;
+        print "  created config/yapi.yaml\n";
     }
 
     print "\nProject initialized in $target/\n";

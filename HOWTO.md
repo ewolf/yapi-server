@@ -13,29 +13,45 @@ cd myproject
 
 This creates the standard layout with starter files:
 
+- `config/yapi.yaml` — database and server configuration
+- `data/` — SQLite database files
 - `webroot/js/` — `spiderpup.js` and `yapi-provider.js` (copied from repos)
 - `spiderpup/pages/index.yaml` — starter page
 - `yapi/site.yaml` — server definition (inherits `Yote::YapiServer::Site`)
 - `yapi/apps/` — put app YAML definitions here
 - `yapi/modules/` — put object YAML definitions here
 - `lib/` — compiled Perl modules go here
-- `config/` — server config files
 
-## 2. Starting the Server
+## 2. Configuration
+
+The starter `config/yapi.yaml` configures the database:
+
+```yaml
+db:
+  type: SQLite            # SQLite or MariaDB
+  data_dir: data          # SQLite: directory for database files
+
+  # MariaDB settings (used when type is MariaDB):
+  # dbname: myproject
+  # username: dbuser
+  # password: dbpass
+```
+
+## 3. Starting the Server
 
 ```bash
 perl yapi.pl
 ```
 
-The server starts both the API server (port 5001) and the page server (port 5000) by default. Configure with command-line options:
+The server loads `config/yapi.yaml`, starts both the API server (port 5001) and the page server (port 5000) by default. Configure with command-line options:
 
 ```bash
-perl yapi.pl --port 3000 --data-dir /path/to/data --www-port 4000
+perl yapi.pl --port 3000 --www-port 4000 --config path/to/yapi.yaml
 ```
 
-On first run, the server creates the `data/` directory, initializes the SQLite database, creates tables for all registered app classes, and starts listening for connections.
+On first run, the server initializes the database, creates tables for all registered app classes, and starts listening for connections.
 
-## 3. Creating an App
+## 4. Creating an App
 
 Create a YAML file with `type: app`. Here's a complete todo-list app:
 
@@ -258,7 +274,7 @@ objects:
 
 The `owner_only` access level uses `get_owner()` to check if the calling user owns the object.
 
-## 4. Compiling YAML to Perl
+## 5. Compiling YAML to Perl
 
 ```bash
 # Compile a single file
@@ -270,7 +286,7 @@ perl yapi.pl compile yaml/ lib/
 
 This generates `.pm` files under the output directory, matching the package path. For the todo example above, it produces `lib/Yote/YapiServer/App/Todo.pm` containing the app class and nested `Todo::Item` package.
 
-## 5. Registering Your App
+## 6. Registering Your App
 
 ### Server YAML
 
@@ -315,7 +331,7 @@ our %INSTALLED_APPS = (
 );
 ```
 
-## 6. Client-Side Usage
+## 7. Client-Side Usage
 
 Include `yapi-provider.js` in your page and use the `AppProvider` class.
 
@@ -365,7 +381,7 @@ When passing objects as arguments, send the `_objId` string. The server resolves
 await app.removeItem({ item: item._objId });
 ```
 
-## 7. Authentication
+## 8. Authentication
 
 ### Creating an Account
 
@@ -415,7 +431,7 @@ await provider.logout();
 
 The token persists in `localStorage` across page reloads. On page load, if a token exists, include it with your connect call and the server will restore the session.
 
-## 8. Custom Serialization
+## 9. Custom Serialization
 
 For nested objects, define `to_client_hash` to control what data fields the client receives. Return **only data fields** — no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking:
 
@@ -451,7 +467,7 @@ Raw objects returned as values (like `owner` or `sections` above) are automatica
 
 If no `to_client_hash` is provided, the compiler generates one automatically using the `field_access` rules.
 
-## 9. Package Variables
+## 10. Package Variables
 
 Use `vars` for package-level constants that methods can reference:
 
@@ -474,7 +490,7 @@ methods:
 
 These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
 
-## 10. Walkthrough: The Example App
+## 11. Walkthrough: The Example App
 
 The built-in example app (`yaml/example.yaml`) is a simple message board. Here's the full workflow:
 

@@ -180,7 +180,9 @@ Creates a project skeleton with all the standard directories and starter files:
 
 ```
 myproject/
-├── config/                 # Server config files
+├── config/
+│   └── yapi.yaml           # Database and server configuration
+├── data/                   # SQLite database files (created on first run)
 ├── webroot/                # Web server root (compiled output + static files)
 │   └── js/
 │       ├── spiderpup.js    # Client-side runtime (copied)
