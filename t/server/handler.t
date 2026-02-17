@@ -256,11 +256,11 @@ BEGIN {
 
     sub hello {
         my ($self, $args, $session) = @_;
-        return "Hello, " . ($args->{name} // 'World');
+        return 1, "Hello, " . ($args->{name} // 'World');
     }
 
     sub secret {
-        return "secret data";
+        return 1, "secret data";
     }
 
     # Main server (root database object)

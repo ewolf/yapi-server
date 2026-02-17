@@ -43,7 +43,7 @@ our %PUBLIC_VARS = (
 sub getStats {
     my ($self, $args, $session) = @_;
     my $messages = $self->get_messages // [];
-    return {
+    return 1, {
         messageCount => scalar(@$messages),
         appVersion   => $PUBLIC_VARS{appVersion},
     };
@@ -52,7 +52,7 @@ sub getStats {
 sub hello {
     my ($self, $args, $session) = @_;
     my $name = $args->{name} // 'World';
-    return "Hello, $name!";
+    return 1, "Hello, $name!";
 }
 
 #----------------------------------------------------------------------
@@ -73,7 +73,7 @@ sub getMessages {
     
     my @slice = @{$messages}[$offset..$end];
     
-    return {
+    return 1, {
         messages => \@slice,
         total    => $total,
         limit    => $limit,
@@ -86,7 +86,7 @@ sub postMessage {
     my $user = $session->get_user;
     
     my $text = $args->{text};
-    return { error => "text required" } unless $text;
+    return 0, "text required" unless $text;
     
     my $store = $self->store;
     my $message = $store->new_obj(
@@ -98,7 +98,7 @@ sub postMessage {
     my $messages = $self->get_messages;
     push @$messages, $message;
     
-    return $message;  # Will be serialized with to_client_hash
+    return 1, $message;
 }
 
 #----------------------------------------------------------------------
@@ -108,7 +108,7 @@ sub postMessage {
 sub clearMessages {
     my ($self, $args, $session) = @_;
     @{$self->get_messages} = ();
-    return { cleared => 1 };
+    return 1, { cleared => 1 };
 }
 
 1;

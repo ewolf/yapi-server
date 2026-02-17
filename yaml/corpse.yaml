@@ -33,7 +33,7 @@ methods:
 
       my @slice = $offset <= $#sorted ? @sorted[$offset..$end] : ();
 
-      return {
+      return 1, {
           stories => \@slice,
           total   => $total,
       };
@@ -44,17 +44,17 @@ methods:
       my ($self, $args, $session) = @_;
       my $story_id = $args->{id};
 
-      return { error => "story id required" } unless $story_id;
+      return 0, "story id required" unless $story_id;
 
       # Find story in completed list
       my $completed = $self->get_stories_completed // [];
       for my $story (@$completed) {
           if ($story->id eq $story_id) {
-              return $story;
+              return 1, $story;
           }
       }
 
-      return { error => "story not found" };
+      return 0, "story not found";
 
   startStory:
     access: auth
@@ -63,9 +63,9 @@ methods:
       my $user = $session->get_user;
       my $text = $args->{text};
 
-      return { error => "text required" } unless $text;
-      return { error => "text too short (min 50 chars)" } if length($text) < 50;
-      return { error => "text too long (max 2000 chars)" } if length($text) > 2000;
+      return 0, "text required" unless $text;
+      return 0, "text too short (min 50 chars)" if length($text) < 50;
+      return 0, "text too long (max 2000 chars)" if length($text) > 2000;
 
       my $store = $self->store;
 
@@ -92,7 +92,7 @@ methods:
       # Track that user is playing this story
       $store->set_rel_path($user, 'refs', 'stories_started', $story);
 
-      return {
+      return 1, {
           message => "Story started! Others will continue it.",
           story   => $story,
       };
@@ -125,7 +125,7 @@ methods:
           };
       }
 
-      return {
+      return 1, {
           stories => \@available,
       };
 
@@ -137,10 +137,10 @@ methods:
       my $story_id = $args->{story_id};
       my $text = $args->{text};
 
-      return { error => "story_id required" } unless $story_id;
-      return { error => "text required" } unless $text;
-      return { error => "text too short (min 50 chars)" } if length($text) < 50;
-      return { error => "text too long (max 2000 chars)" } if length($text) > 2000;
+      return 0, "story_id required" unless $story_id;
+      return 0, "text required" unless $text;
+      return 0, "text too short (min 50 chars)" if length($text) < 50;
+      return 0, "text too long (max 2000 chars)" if length($text) > 2000;
 
       # Find story
       my $story;
@@ -155,8 +155,8 @@ methods:
           }
       }
 
-      return { error => "story not found or already completed" } unless $story;
-      return { error => "you cannot continue your own section" }
+      return 0, "story not found or already completed" unless $story;
+      return 0, "you cannot continue your own section"
           if $story->get_last_author->id eq $user->id;
 
       my $store = $self->store;
@@ -178,14 +178,14 @@ methods:
           splice(@$in_progress, $story_idx, 1);
           push @{$self->get_stories_completed}, $story;
 
-          return {
+          return 1, {
               message   => "Story completed! It now has " . scalar(@{$story->get_sections}) . " sections.",
               completed => 1,
               story     => $story,
           };
       }
 
-      return {
+      return 1, {
           message      => "Section added! " . ($story->get_sections_needed - scalar(@{$story->get_sections})) . " more sections needed.",
           completed    => 0,
           sectionCount => scalar(@{$story->get_sections}),
@@ -226,7 +226,7 @@ methods:
           }
       }
 
-      return {
+      return 1, {
           started     => \@started,
           contributed => \@contributed,
       };

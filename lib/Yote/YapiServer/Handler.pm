@@ -225,13 +225,13 @@ sub handle_call {
 
     return 0, $auth_error unless $auth_ok;
 
-    # Call the method
-    my $result;
-    if ($target_obj->can($method)) {
-        $result = $target_obj->$method($validated_args, $session);
-    } else {
+    # Call the method — methods return (1, $result) or (0, $error)
+    unless ($target_obj->can($method)) {
         return 0, "method not implemented: $method";
     }
+
+    my ($ok, $result) = $target_obj->$method($validated_args, $session);
+    return 0, $result unless $ok;
 
     # Serialize result with context accumulation
     my $ctx = { objects => {}, classes => {} };

@@ -58,7 +58,7 @@ field_access:
 methods_public:
   listItems: |
     my ($self, $args, $session) = @_;
-    return $self->get_items // [];
+    return 1, $self->get_items // [];
 
 methods_auth:
   addItem:
@@ -67,7 +67,7 @@ methods_auth:
       my $user = $session->get_user;
 
       my $text = $args->{text};
-      return { error => "text required" } unless $text;
+      return 0, "text required" unless $text;
 
       my $item = $self->store->new_obj(
           'Yote::YapiServer::App::Todo::Item',
@@ -76,7 +76,7 @@ methods_auth:
       );
 
       push @{$self->get_items}, $item;
-      return $item;
+      return 1, $item;
 
 methods:
   removeItem:
@@ -88,7 +88,7 @@ methods:
       my $item = $args->{item};
       my $items = $self->get_items;
       @$items = grep { $_->id ne $item->id } @$items;
-      return { removed => 1 };
+      return 1, { removed => 1 };
 
 objects:
   Item:
@@ -168,25 +168,26 @@ methods_public:
   hello:
     code: |
       my ($self, $args, $session) = @_;
-      return "Hello!";
+      return 1, "Hello!";
 
   # Bare string shorthand (value is the code body directly)
   getStats: |
     my ($self, $args, $session) = @_;
-    return { version => $PUBLIC_VARS{appVersion} };
+    return 1, { version => $PUBLIC_VARS{appVersion} };
 
 methods_auth:
   postMessage:
     code: |
       my ($self, $args, $session) = @_;
-      return $args->{text};
+      return 0, "text required" unless $args->{text};
+      return 1, $args->{text};
 
 methods:
   clearAll:
     access: admin_only
     code: |
       my ($self, $args, $session) = @_;
-      return { cleared => 1 };
+      return 1, { cleared => 1 };
 ```
 
 Methods under `methods_public` get `access: public`, methods under `methods_auth` get `access: auth`. You can still override `access` on individual methods within those sections if needed.
@@ -209,7 +210,7 @@ field_access:
 
 ### Method Signature
 
-Every method body receives the same arguments:
+Every method body receives the same arguments and must return a two-value list: `1, $result` for success or `0, $error_message` for failure:
 
 ```yaml
 code: |
@@ -217,8 +218,13 @@ code: |
   # $self    - the app or object instance
   # $args    - hashref of arguments from the client
   # $session - current Session (undef for public methods without a token)
+
   my $user = $session->get_user;  # logged-in user
+  return 0, "name required" unless $args->{name};
+  return 1, "Hello, $args->{name}!";
 ```
+
+On success, the second value is serialized and sent as `resp`. On failure, the error string is sent as `{ ok: 0, error: "..." }`. The client-facing response format is the same either way — only the `ok` flag changes.
 
 ### Nested Objects
 
