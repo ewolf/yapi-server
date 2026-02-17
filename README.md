@@ -16,7 +16,7 @@ Yote API Server -- a JSON RPC server that lets JavaScript clients call methods o
 ```
 Browser                              Server
 ───────                              ──────
-AppProvider                          yapiserver.pl
+AppProvider                          yapi.pl
   ├─ connect(appName) ────POST───►     └─ Yote::YapiServer
   ├─ login/logout                         └─ Handler.pm
   └─ callMethod(target, method)              ├─ validate token → Session
@@ -35,7 +35,7 @@ The server uses a fork-per-connection model. Each incoming HTTP connection is ha
 ## Directory Structure
 
 ```
-yapiserver.pl               Entry point
+yapi.pl                     Entry point (API + page server, compile, pages)
 lib/
   Yote/YapiServer.pm        HTTP server (socket, fork, HTTP parsing)
   Yote/YapiServer/
@@ -46,8 +46,7 @@ lib/
     App/
       Base.pm                Base class for all apps
       Example.pm             Example message board app
-bin/
-  compile-yaml.pl            YAML-to-Perl code generator (experimental)
+bin/                         (empty — compile via yapi.pl compile)
 yaml/                        YAML app definitions (experimental)
 www/webroot/js/
   yapi-provider.js           Client-side AppProvider class
@@ -165,11 +164,11 @@ Rate limits are enforced in-memory by Handler.pm and reset on server restart.
 ## Quick Start
 
 ```bash
-# Start the server (default port 5001)
-perl yapiserver.pl
+# Start both API and page servers (default ports 5001 and 5000)
+perl yapi.pl
 
 # Or with custom settings
-YAPI_PORT=3000 DATA_DIR=/tmp/mydata perl yapiserver.pl
+perl yapi.pl --port 3000 --data-dir /tmp/mydata --www-port 4000
 ```
 
 See [HOWTO.md](HOWTO.md) for a step-by-step guide to building apps.

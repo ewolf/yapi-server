@@ -1,17 +1,17 @@
 # HOWTO: Building Apps with yapi-server
 
-Apps are defined in YAML and compiled to Perl with `compile-yaml.pl`. The YAML captures the structure -- columns, methods, access rules, serialization -- and the compiler generates the boilerplate Perl modules.
+Apps are defined in YAML and compiled to Perl with `yapi.pl compile`. The YAML captures the structure -- columns, methods, access rules, serialization -- and the compiler generates the boilerplate Perl modules.
 
 ## 1. Starting the Server
 
 ```bash
-perl yapiserver.pl
+perl yapi.pl
 ```
 
-The server starts on port 5001 by default. Configure with environment variables:
+The server starts both the API server (port 5001) and the page server (port 5000) by default. Configure with command-line options:
 
 ```bash
-YAPI_PORT=3000 DATA_DIR=/path/to/data perl yapiserver.pl
+perl yapi.pl --port 3000 --data-dir /path/to/data --www-port 4000
 ```
 
 On first run, the server creates the `data/` directory, initializes the SQLite database, creates tables for all registered app classes, and starts listening for connections.
@@ -204,10 +204,10 @@ The `owner_only` access level uses `get_owner()` to check if the calling user ow
 
 ```bash
 # Compile a single file
-perl bin/compile-yaml.pl yaml/todo.yaml lib/
+perl yapi.pl compile yaml/todo.yaml lib/
 
 # Compile an entire directory
-perl bin/compile-yaml.pl yaml/ lib/
+perl yapi.pl compile yaml/ lib/
 ```
 
 This generates `.pm` files under the output directory, matching the package path. For the todo example above, it produces `lib/Yote/YapiServer/App/Todo.pm` containing the app class and nested `Todo::Item` package.
@@ -422,8 +422,8 @@ The built-in example app (`yaml/example.yaml`) is a simple message board. Here's
 
 **Compile and start:**
 ```bash
-perl bin/compile-yaml.pl yaml/example.yaml lib/
-perl yapiserver.pl
+perl yapi.pl compile yaml/example.yaml lib/
+perl yapi.pl
 ```
 
 **Use from JavaScript:**
