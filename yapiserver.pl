@@ -13,7 +13,7 @@ use lib '/home/coyo/proj/Yote-SQLObjectStore/lib';
 use Yote::YapiServer;
 
 my $server = Yote::YapiServer->new(
-    port      => $ENV{API_PORT} || 5001,
+    port      => $ENV{YAPI_PORT} || 5001,
     data_dir  => $ENV{DATA_DIR} || File::Spec->catdir(dirname(__FILE__), 'data'),
     lib_paths => [
         File::Spec->catdir(dirname(__FILE__), 'lib'),
@@ -33,7 +33,7 @@ yapiserver.pl - JSON API server for Yote::YapiServer
     perl yapiserver.pl
 
     # Run on custom port
-    API_PORT=3000 perl yapiserver.pl
+    YAPI_PORT=3000 perl yapiserver.pl
 
     # Use custom data directory
     DATA_DIR=/path/to/data perl yapiserver.pl
