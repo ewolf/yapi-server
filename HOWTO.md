@@ -1,6 +1,8 @@
 # HOWTO: Building Apps with yapi-server
 
-YAML files define both the front-end and back-end of a yote application. Spiderpup YAML compiles into HTML and JavaScript pages. Yapi YAML compiles into Perl modules -- persistent model classes backed by a database, with client-callable methods, access control, and automatic serialization. Together, a set of YAML files becomes a full web application.
+Definition files define both the front-end and back-end of a yote application. Spiderpup pages (`.pup` or `.yaml`) compile into HTML and JavaScript. Yapi definitions (`.ydef` or `.yaml`) compile into Perl modules -- persistent model classes backed by a database, with client-callable methods, access control, and automatic serialization. Together, a set of definition files becomes a full web application.
+
+The `.ydef` format is a brace-delimited DSL designed for defining apps, objects, and servers. It's more natural than YAML for embedding Perl code. The `.pup` format is a single-file component format (SFC) using `<script>`, `<style>`, and `<template>` blocks. Both YAML equivalents remain supported.
 
 ## 1. Setting Up a Project
 
@@ -14,11 +16,11 @@ This creates the standard layout:
 - `config/yapi.yaml` — database and server configuration
 - `data/` — SQLite database files
 - `webroot/js/` — `spiderpup.js` and `yapi-provider.js`
-- `spiderpup/pages/` — page YAML definitions (compiled to HTML/JS)
-- `spiderpup/recipes/` — reusable component YAMLs
-- `yapi/site.yaml` — server definition
-- `yapi/apps/` — app YAML definitions (compiled to Perl)
-- `yapi/modules/` — object YAML definitions (compiled to Perl)
+- `spiderpup/pages/` — page definitions (`.pup` or `.yaml`, compiled to HTML/JS)
+- `spiderpup/recipes/` — reusable components (`.pup` or `.yaml`)
+- `yapi/site.ydef` — server definition (`.ydef` or `.yaml`)
+- `yapi/apps/` — app definitions (`.ydef` or `.yaml`, compiled to Perl)
+- `yapi/modules/` — object definitions (`.ydef` or `.yaml`, compiled to Perl)
 - `lib/` — compiled Perl modules
 
 ## 2. Configuration
@@ -55,7 +57,9 @@ On first run, the server initializes the database and creates tables for all reg
 
 ## 4. Creating an App
 
-A YAML file with `type: app` defines persistent model classes with client-callable methods. Here's a complete todo-list app:
+A definition file defines persistent model classes with client-callable methods. Here's a complete todo-list app in both formats.
+
+### YAML format
 
 ```yaml
 # yapi/apps/todo.yaml
@@ -123,7 +127,76 @@ objects:
       created: public
 ```
 
-Compiling this produces a Perl module with two classes: `Todo` (the app) and `Todo::Item` (a nested model). Both are persistent -- backed by auto-generated database tables -- and serialize themselves to clients according to their `field_access` rules.
+### .ydef format
+
+The same app in `.ydef` format -- a brace-delimited DSL that's more natural for embedding Perl code:
+
+```
+# yapi/apps/todo.ydef
+app Yote::YapiServer::App::Todo {
+
+    values {
+        appName     Todo List
+        appVersion  1.0.0
+    }
+
+    cols {
+        items   *ARRAY_*::Item
+    }
+
+    field_access {
+        items   auth
+    }
+
+    method public listItems {
+        my ($self, $args, $session) = @_;
+        return 1, $self->get_items // [];
+    }
+
+    method auth addItem {
+        my ($self, $args, $session) = @_;
+        my $user = $session->get_user;
+
+        my $text = $args->{text};
+        return 0, "text required" unless $text;
+
+        my $item = $self->store->new_obj(
+            'Yote::YapiServer::App::Todo::Item',
+            text  => $text,
+            owner => $user,
+        );
+
+        push @{$self->get_items}, $item;
+        return 1, $item;
+    }
+
+    method auth,owner_only removeItem {
+        my ($self, $args, $session) = @_;
+        my $item = $args->{item};
+        my $items = $self->get_items;
+        @$items = grep { $_->id ne $item->id } @$items;
+        return 1, { removed => 1 };
+    }
+
+    object Item {
+        cols {
+            text     VARCHAR(500)
+            owner    *Yote::YapiServer::User
+            done     BOOLEAN DEFAULT 0
+            created  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        }
+
+        field_access {
+            text     public
+            owner    public
+            done     public
+            created  public
+        }
+    }
+}
+```
+
+Both formats compile to the same Perl module with two classes: `Todo` (the app) and `Todo::Item` (a nested model). Both are persistent -- backed by auto-generated database tables -- and serialize themselves to clients according to their `field_access` rules.
 
 ### YAML Reference
 
@@ -142,6 +215,25 @@ Compiling this produces a Perl module with two classes: `Todo` (the app) and `To
 | `methods_auth` | Shorthand for methods with `access: auth` |
 | `subs` | Internal utility methods (not exposed to clients) |
 | `objects` | Nested model definitions (compiled as sub-packages) |
+
+### .ydef Reference
+
+| Block | Description |
+|-------|-------------|
+| `app Pkg { }` | App definition (equivalent to `type: app`) |
+| `object Name { }` | Nested object (inside an app) or standalone object |
+| `server Pkg { }` | Server definition (equivalent to `type: server`) |
+| `cols { k type }` | Database columns |
+| `field_access { k level }` | Field visibility rules |
+| `values { k val }` | Public vars sent to client on connect |
+| `vars { k val }` | Package-level `our` scalar variables |
+| `uses { Mod }` | Extra Perl modules to `use` |
+| `method ACCESS name { code }` | Client-callable method with access level(s) |
+| `sub name { code }` | Internal utility method (not exposed to clients) |
+| `base Pkg` | Base class (server definitions only) |
+| `apps { name Pkg }` | App registry (server definitions only) |
+
+Access levels in `method` are comma-separated: `method auth,owner_only removeItem { ... }`.
 
 ### Column Types
 
@@ -279,10 +371,11 @@ The `owner_only` access level uses `get_owner()` to check if the calling user ow
 ## 5. Compiling
 
 ```bash
-# Compile a single YAML to a Perl module
-perl yapi.pl compile yapi/apps/todo.yaml lib/
+# Compile a single definition file to a Perl module
+perl yapi.pl compile yapi/apps/todo.ydef lib/
+perl yapi.pl compile yapi/apps/todo.yaml lib/  # YAML also works
 
-# Compile an entire directory
+# Compile an entire directory (finds .ydef and .yaml files)
 perl yapi.pl compile yapi/ lib/
 ```
 
@@ -300,9 +393,28 @@ perl yapi.pl pages --watch
 
 ## 6. Registering Your App
 
-### Server YAML
+### Server Definition
 
-Create a server YAML to register your apps:
+Create a server definition to register your apps.
+
+**`.ydef` format:**
+
+```
+# yapi/site.ydef
+server MyProject::Site {
+    base Yote::YapiServer::Site
+
+    uses {
+        Yote::YapiServer::App::Todo
+    }
+
+    apps {
+        todo    Yote::YapiServer::App::Todo
+    }
+}
+```
+
+**YAML format:**
 
 ```yaml
 # yapi/site.yaml
@@ -317,9 +429,9 @@ apps:
   todo: Yote::YapiServer::App::Todo
 ```
 
-The server YAML inherits the base Site's `%INSTALLED_APPS`, so built-in apps remain available alongside your new ones.
+The server definition inherits the base Site's `%INSTALLED_APPS`, so built-in apps remain available alongside your new ones.
 
-### Direct Registration (no server YAML)
+### Direct Registration (no definition file)
 
 Add your app directly to `%INSTALLED_APPS` in `lib/Yote/YapiServer/Site.pm`:
 
@@ -345,12 +457,17 @@ use base 'Yote::YapiServer::App::Base';
 our $app_version = 2;  # default is 1
 ```
 
-In YAML, use the `vars` key:
+In definition files, use the `vars` key:
+
+```
+# .ydef
+vars {
+    app_version  2
+}
+```
 
 ```yaml
-type: app
-package: Yote::YapiServer::App::Todo
-
+# .yaml
 vars:
   app_version: 2
 ```
@@ -378,7 +495,7 @@ Include `yapi-provider.js` in your page and use the `AppProvider` class.
 const provider = new AppProvider('/yapi');
 const app = await provider.connect('todo');
 
-// Public vars from the YAML are available as properties
+// Public vars from the definition are available as properties
 console.log(app.appName);     // "Todo List"
 console.log(app.appVersion);  // "1.0.0"
 ```
@@ -431,7 +548,7 @@ This mirrors the response format where `v` marks values and `r` marks object ref
 
 ### File Uploads
 
-Methods that accept file uploads must declare `files: true` in YAML:
+Methods that accept file uploads must declare `files: true` in the method definition:
 
 ```yaml
 methods_auth:
@@ -571,11 +688,11 @@ These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
 
 ## 12. Walkthrough: The Example App
 
-The built-in example app (`yaml/example.yaml`) is a simple message board.
+The built-in example app (`yaml/example.yaml` or `yaml/example.ydef`) is a simple message board.
 
 **Compile and start:**
 ```bash
-perl yapi.pl compile yaml/example.yaml lib/
+perl yapi.pl compile yaml/ lib/
 perl yapi.pl
 ```
 
@@ -603,4 +720,4 @@ const { messages, total } = await app.getMessages({ limit: 10, offset: 0 });
 await app.clearMessages();
 ```
 
-See `yaml/example.yaml` for the full YAML source and `yaml/corpse.yaml` for a more complex example with multiple object types, custom serialization, and package variables.
+See `yaml/example.yaml` for the full YAML source and `yaml/corpse.ydef` for a more complex example in `.ydef` format with multiple object types, custom serialization, and package variables.

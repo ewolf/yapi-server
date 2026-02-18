@@ -43,11 +43,13 @@ lib/
     Handler.pm               JSON request dispatch, auth, serialization
     Session.pm               Token management, object capability tracking
     User.pm                  User model with field visibility
+    Compiler.pm              Compiles .yaml and .ydef files to Perl modules
+    YapiDef.pm               Parser for .ydef definition format
     App/
       Base.pm                Base class for all apps
       Example.pm             Example message board app
 bin/                         (empty — compile via yapi.pl compile)
-yaml/                        YAML app definitions (experimental)
+yaml/                        App definitions (.yaml or .ydef format)
 www/webroot/js/
   yapi-provider.js           Client-side AppProvider class
 t/server/                    Tests
@@ -189,15 +191,15 @@ myproject/
 │       └── yapi-provider.js # API client (copied)
 ├── lib/                    # Compiled Perl modules
 ├── spiderpup/
-│   ├── pages/              # Page YAML definitions
-│   │   └── index.yaml      # Starter page
-│   └── recipes/            # Reusable component YAMLs
+│   ├── pages/              # Page definitions (.yaml or .pup)
+│   │   └── index.pup       # Starter page
+│   └── recipes/            # Reusable components (.yaml or .pup)
 └── yapi/
-    ├── site.yaml           # Server definition (inherits Yote::YapiServer::Site)
-    ├── apps/               # App YAMLs (inherit Yote::YapiServer::App::Base)
-    └── modules/            # Object YAMLs (inherit Yote::SQLObjectStore::SQLite::Obj)
+    ├── site.ydef           # Server definition (.yaml or .ydef)
+    ├── apps/               # App definitions (.yaml or .ydef)
+    └── modules/            # Object definitions (.yaml or .ydef)
 ```
 
-Safe to re-run — skips existing directories and YAML files, always refreshes JS files.
+Safe to re-run — skips existing directories and definition files, always refreshes JS files.
 
 See [HOWTO.md](HOWTO.md) for a step-by-step guide to building apps.
