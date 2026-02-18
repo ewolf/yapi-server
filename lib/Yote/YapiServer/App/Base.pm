@@ -5,10 +5,13 @@ use warnings;
 use base 'Yote::YapiServer::BaseObj';
 
 # Database column definitions - subclasses can add more
+# when app_version changes 
 our %cols = (
     app_name    => 'VARCHAR(64)',
     created     => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+    description => 'VARCHAR(64)',
     settings    => '*HASH<64>_Text',
+    app_version => 'INT',
 );
 
 # Method access control - subclasses should override
@@ -101,15 +104,6 @@ sub authorize_object_method {
     return (1);
 }
 
-#----------------------------------------------------------------------
-# Initialization — apps are their own owners
-#----------------------------------------------------------------------
-
-sub _init {
-    my $self = shift;
-    $self->set_owner($self);
-    return $self;
-}
 
 #----------------------------------------------------------------------
 # Connection metadata (what client receives on connect)

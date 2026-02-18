@@ -15,6 +15,7 @@ our %cols = (
     last_login   => 'TIMESTAMP',
     status       => 'INT DEFAULT 0',
     is_admin     => 'TINYINT DEFAULT 0',
+    avatar       => '*Yote::YapiServer::File',
     details      => '*HASH<125>_Text',   # User-specific key-value data
     refs         => '*HASH<125>_*',      # User relationships to other objects
 );
@@ -23,6 +24,7 @@ our %cols = (
 our %FIELD_ACCESS = (
     handle       => { public => 1 },
     email        => { owner_only => 1 },
+    avatar       => { public => 1 },
     enc_password => { never => 1 },
     created      => { public => 1 },
     last_login   => { owner_only => 1 },
@@ -35,7 +37,7 @@ our %FIELD_ACCESS = (
 # Methods callable from client
 our %METHODS = (
     getProfile    => { auth => 1 },
-    updateProfile => { auth => 1, owner_only => 1 },
+    updateProfile => { auth => 1, owner_only => 1, files => 1 },
 );
 
 #----------------------------------------------------------------------
@@ -76,7 +78,7 @@ sub getProfile {
 sub updateProfile {
     my ($self, $args, $session) = @_;
 
-    my %allowed = map { $_ => 1 } qw(email);
+    my %allowed = map { $_ => 1 } qw(email avatar);
 
     for my $field (keys %$args) {
         if ($allowed{$field}) {

@@ -67,10 +67,54 @@ sub run {
 
     my $store = $self->_new_store;
 
-    # Check if tables need updating
-    if ($store->needs_table_updates(@{$self->{lib_paths}})) {
-        print "Creating/updating database tables...\n";
-        $store->make_all_tables;
+    # Create/update database tables by explicitly generating tables for
+    # known classes. The recursive reference following in
+    # generate_table_from_module handles dependencies automatically.
+    print "Creating/updating database tables...\n";
+    {
+        my $manager = $store->get_table_manager;
+        my $name2table = {};
+
+        # Load root package
+        my $root_file = $root_package;
+        $root_file =~ s/::/\//g;
+        require "$root_file.pm";
+
+        # Core infrastructure tables
+        for my $mod (
+            $root_package,
+            'Yote::YapiServer::User',
+            'Yote::YapiServer::Session',
+            'Yote::YapiServer::File',
+        ) {
+            $manager->generate_table_from_module($name2table, $mod);
+        }
+
+        # Installed app tables (and their referenced classes)
+        if ($root_package->can('installed_apps')) {
+            for my $app_class (values %{$root_package->installed_apps}) {
+                $manager->generate_table_from_module($name2table, $app_class);
+            }
+        }
+
+        # Bootstrap: create ObjectIndex, TableDefs, TableVersions first
+        # (these are always needed by SQLObjectStore infrastructure)
+        my @sql = (
+            [$manager->create_object_index_sql],
+            [$manager->create_table_defs_sql],
+            [$manager->create_table_versions_sql],
+        );
+        # Execute CREATE TABLE IF NOT EXISTS for all application tables
+        for my $table_name (sort keys %$name2table) {
+            push @sql, [$name2table->{$table_name}];
+        }
+
+        $store->start_transaction;
+        for my $s (@sql) {
+            my ($query, @qparams) = @$s;
+            $store->query_do($query, @qparams);
+        }
+        $store->commit_transaction;
     }
 
     # Open the store

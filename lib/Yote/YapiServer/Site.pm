@@ -2,7 +2,7 @@ package Yote::YapiServer::Site;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::YapiServer::BaseObj';
 
 use Digest::MD5;
 use Time::Piece;
@@ -44,14 +44,14 @@ sub init {
 
     # Initialize installed apps
     for my $app_name (keys %$apps) {
-        unless ($store->fetch_path('app', $app_name)) {
+        unless ($store->fetch_path('apps', $app_name)) {
             my $app_class = $apps->{$app_name};
             eval "require $app_class";
             die "Failed to load $app_class: $@" if $@;
 
             my $app = $store->new_obj($app_class, app_name => $app_name);
             $self->get_apps->{$app_name} = $app;
-            $store->set_path('app', $app_name, $app);
+            $store->set_path('apps', $app_name, $app);
         }
     }
 
@@ -65,7 +65,7 @@ sub init {
 
 sub get_app {
     my ($self, $app_name) = @_;
-    return $self->store->fetch_path('app', $app_name);
+    return $self->store->fetch_path('apps', $app_name);
 }
 
 sub list_apps {

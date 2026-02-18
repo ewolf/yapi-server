@@ -13,7 +13,7 @@ use YAML;
 # Add lib paths
 my $script_dir = dirname(__FILE__);
 use lib File::Spec->catdir(dirname(__FILE__), 'lib');
-use lib '/home/coyo/proj/Yote-SQLObjectStore/lib';
+use lib File::Spec->catdir(dirname(__FILE__), '..', 'Yote-SQLObjectStore', 'lib');
 
 # Spiderpup lib path (sibling project)
 my $sp_dir = File::Spec->catdir($script_dir, '..', 'spiderpup');
@@ -21,7 +21,7 @@ use lib File::Spec->catdir(dirname(__FILE__), '..', 'spiderpup', 'lib');
 
 # --- Options ---
 my $port      = $ENV{YAPI_PORT} || 5001;
-my $data_dir  = $ENV{DATA_DIR}  || File::Spec->catdir($script_dir, 'data');
+my $data_dir  = '';
 my $www_port  = 5000;
 my $base_path = '';
 my $watch_mode     = 0;
@@ -83,18 +83,37 @@ elsif ($subcommand eq '') {
         print "Loaded config from $config_file\n";
     }
 
-    # Build db config: CLI flags override config file
+    # Build db config: CLI --data-dir overrides config, which overrides default
     my $db = $config->{db} // {};
     $db->{type} //= 'SQLite';
-    if ($data_dir ne $ENV{DATA_DIR} || !$db->{data_dir}) {
+    if ($data_dir) {
         # CLI --data-dir overrides config
         $db->{data_dir} = $data_dir;
+    }
+    $db->{data_dir} //= $ENV{DATA_DIR} // File::Spec->catdir($script_dir, 'data');
+
+    # Add project lib paths from config to @INC
+    my @project_libs;
+    if ($config->{lib_paths}) {
+        for my $lp (@{$config->{lib_paths}}) {
+            my $abs = File::Spec->rel2abs($lp);
+            push @project_libs, $abs;
+            unshift @INC, $abs;
+        }
     }
 
     require Yote::Spiderpup;
     require Yote::YapiServer;
 
-    my $www_dir = File::Spec->catdir($sp_dir, 'www');
+    # www_dir: config overrides default (sibling spiderpup project)
+    my $www_dir = $config->{www_dir}
+        ? File::Spec->rel2abs($config->{www_dir})
+        : File::Spec->catdir($sp_dir, 'www');
+
+    # webroot_dir: project's webroot for compiled output and static serving
+    my $webroot_dir = $config->{webroot_dir}
+        ? File::Spec->rel2abs($config->{webroot_dir})
+        : undef;
 
     # Fork: child runs spiderpup page server, parent runs yapi server
     my $pid = fork();
@@ -103,8 +122,9 @@ elsif ($subcommand eq '') {
     if ($pid == 0) {
         # Child: page server
         my $sp = Yote::Spiderpup->new(
-            www_dir   => $www_dir,
-            base_path => $base_path,
+            www_dir     => $www_dir,
+            base_path   => $base_path,
+            ($webroot_dir ? (webroot_dir => $webroot_dir) : ()),
         );
         $sp->run_server($www_port);
         exit 0;
@@ -119,10 +139,12 @@ elsif ($subcommand eq '') {
     my $server = Yote::YapiServer->new(
         port          => $port,
         db            => $db,
+        root_package  => $config->{root_package},
         max_file_size => $config->{max_file_size},
         webroot_dir   => $config->{webroot_dir},
         lib_paths     => [
             File::Spec->catdir($script_dir, 'lib'),
+            @project_libs,
         ],
     );
     $server->run;

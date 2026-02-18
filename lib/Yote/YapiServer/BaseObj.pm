@@ -2,7 +2,7 @@ package Yote::YapiServer::BaseObj;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::SQLObjectStore::SQLite::Obj', 'Yote::SQLObjectStore::MariaDB::Obj';
 
 #----------------------------------------------------------------------
 # Class data accessors — look up %HASH in the calling class

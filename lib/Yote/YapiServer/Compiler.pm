@@ -364,7 +364,7 @@ sub compile_server {
     push @out, "";
     push @out, "use strict;";
     push @out, "use warnings;";
-    push @out, "use base '$base';";
+    push @out, "use base '$base';  # extends Yote::SQLObjectStore::BaseObj";
 
     if ($yaml->{uses}) {
         push @out, "";
@@ -372,6 +372,12 @@ sub compile_server {
             push @out, "use $mod;";
         }
     }
+
+    push @out, "";
+
+    push @out, "our \%cols = (";
+    push @out, "    \%${base}::cols,";
+    push @out, ");";
 
     push @out, "";
 
