@@ -4,6 +4,8 @@ use strict;
 use warnings;
 use base 'Yote::YapiServer::App::Base';
 
+use Yote::YapiServer::App::Example::Message;
+
 # Inherit base columns and add our own
 our %cols = (
     %Yote::YapiServer::App::Base::cols,
@@ -110,34 +112,6 @@ sub clearMessages {
     @{$self->get_messages} = ();
     return 1, { cleared => 1 };
 }
-
-1;
-
-#======================================================================
-# Message model
-#======================================================================
-
-package Yote::YapiServer::App::Example::Message;
-
-use strict;
-use warnings;
-use base 'Yote::YapiServer::BaseObj';
-
-our %cols = (
-    created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-    owner => '*Yote::YapiServer::User',
-    text => 'TEXT',
-);
-
-our %FIELD_ACCESS = (
-    created => { public => 1 },
-    owner => { public => 1 },
-    text => { public => 1 },
-);
-
-our %METHODS = ();
-
-sub _client_class_name { return 'Message'; }
 
 1;
 

@@ -33,24 +33,44 @@ if (@ARGV && $ARGV[0] !~ /^-/) {
 }
 
 if ($subcommand eq 'compile') {
-    # compile <input> <output-dir>
+    my $config_file = '';
+    GetOptions(
+        'config=s' => \$config_file,
+    ) or die "Usage: $0 compile [--config FILE] [<input> <output-dir>]\n";
+
+    my $config = load_config($config_file);
     my ($input, $outdir) = @ARGV;
-    die "Usage: $0 compile <yaml-file-or-dir> <output-dir>\n" unless $input && $outdir;
+
+    # Fall back to config: yapi dir as input, lib path as output
+    if ($config->{www_dir}) {
+        $input  //= File::Spec->catdir($config->{www_dir}, 'yapi');
+        $outdir //= $config->{lib_paths} ? $config->{lib_paths}[0] : undef;
+    }
+    die "Usage: $0 compile [--config FILE] [<input> <output-dir>]\n" unless $input && $outdir;
 
     require Yote::YapiServer::Compiler;
     Yote::YapiServer::Compiler::compile($input, $outdir);
 }
 elsif ($subcommand eq 'pages') {
+    my $config_file = '';
     GetOptions(
+        'config=s'    => \$config_file,
         'base-path=s' => \$base_path,
         'watch:i'     => sub { $watch_mode = 1; $watch_interval = $_[1] || 5 },
-    ) or die "Usage: $0 pages [--base-path PATH] [--watch [SECONDS]]\n";
+    ) or die "Usage: $0 pages [--config FILE] [--base-path PATH] [--watch [SECONDS]]\n";
+
+    my $config = load_config($config_file);
+
+    my $www_dir = $config->{spiderpup_dir}
+                  // ($config->{www_dir} ? File::Spec->catdir($config->{www_dir}, 'spiderpup') : undef)
+                  // File::Spec->catdir($sp_dir, 'www');
+    my $webroot = $config->{webroot_dir};
 
     require Yote::Spiderpup;
-    my $www_dir = File::Spec->catdir($sp_dir, 'www');
     my $sp = Yote::Spiderpup->new(
         www_dir   => $www_dir,
         base_path => $base_path,
+        ($webroot ? (webroot_dir => $webroot) : ()),
     );
 
     if ($watch_mode) {
@@ -70,19 +90,10 @@ elsif ($subcommand eq '') {
         'config=s'    => \$config_file,
         'port=i'      => sub { $port = $_[1]; $port_given = 1 },
         'data-dir=s'  => \$data_dir,
-    ) or die "Usage: $0 [--config FILE] [--port PORT] [--data-dir PATH]\n";
+        'watch:i'     => sub { $watch_mode = 1; $watch_interval = $_[1] || 5 },
+    ) or die "Usage: $0 [--config FILE] [--port PORT] [--data-dir PATH] [--watch [SECONDS]]\n";
 
-    # Load config file (look for config/yapi.yaml by default)
-    my $config_explicit = $config_file ne '';
-    $config_file ||= 'config/yapi.yaml' if -f 'config/yapi.yaml';
-    my $config = {};
-    if ($config_file) {
-        die "Config file not found: $config_file\n" if $config_explicit && ! -f $config_file;
-        if (-f $config_file) {
-            $config = YAML::LoadFile($config_file);
-            print "Loaded config from $config_file\n";
-        }
-    }
+    my $config = load_config($config_file);
 
     # Config port used unless CLI --port was explicitly given
     $port = $config->{port} if $config->{port} && !$port_given;
@@ -130,11 +141,60 @@ elsif ($subcommand eq '') {
             @project_libs,
         ],
     );
+    # Fork spiderpup watcher if --watch was given
+    my $watcher_pid;
+    if ($watch_mode) {
+        my $www_dir    = $config->{www_dir};
+        my $webroot    = $config->{webroot_dir};
+        my $pup_dir    = $config->{spiderpup_dir}
+                         // ($www_dir ? File::Spec->catdir($www_dir, 'spiderpup') : undef);
+
+        if ($pup_dir && $webroot && -d $pup_dir) {
+            $watcher_pid = fork();
+            if (!defined $watcher_pid) {
+                warn "Could not fork spiderpup watcher: $!\n";
+            } elsif ($watcher_pid == 0) {
+                # Child: run spiderpup watch
+                require Yote::Spiderpup;
+                my $sp = Yote::Spiderpup->new(
+                    www_dir     => $pup_dir,
+                    webroot_dir => $webroot,
+                );
+                print "Spiderpup watcher started (every ${watch_interval}s) on $pup_dir\n";
+                $sp->watch_and_compile($watch_interval);
+                exit 0;
+            }
+            # Parent: clean up watcher on exit
+            my $orig_term = $SIG{TERM};
+            my $orig_int  = $SIG{INT};
+            $SIG{TERM} = sub { kill 'TERM', $watcher_pid; $orig_term->() };
+            $SIG{INT}  = sub { kill 'TERM', $watcher_pid; $orig_int->()  };
+        } else {
+            warn "Warning: --watch requires www_dir and webroot_dir in config (spiderpup dir: "
+                . ($pup_dir // 'not set') . ")\n";
+        }
+    }
+
     print "Yapi server starting on port $port (pidfile: $pidfile)\n";
     $server->run;
 }
 else {
     die "Unknown subcommand '$subcommand'.\nUsage: $0 [init|compile|pages] [OPTIONS]\n";
+}
+
+sub load_config {
+    my ($config_file) = @_;
+    my $explicit = $config_file && $config_file ne '';
+    $config_file ||= 'config/yapi.yaml' if -f 'config/yapi.yaml';
+    my $config = {};
+    if ($config_file) {
+        die "Config file not found: $config_file\n" if $explicit && ! -f $config_file;
+        if (-f $config_file) {
+            $config = YAML::LoadFile($config_file);
+            print "Loaded config from $config_file\n";
+        }
+    }
+    return $config;
 }
 
 sub read_pidfile {
@@ -305,6 +365,10 @@ yapi.pl - Yote API server entry point
     perl yapi.pl --config config/yapi.yaml
     perl yapi.pl --port 5001
 
+    # Start server + spiderpup file watcher
+    perl yapi.pl --config config/yapi.yaml --watch
+    perl yapi.pl --config config/yapi.yaml --watch 2  # check every 2s
+
     # Scaffold a new project
     perl yapi.pl init myproject
 
@@ -329,7 +393,10 @@ separately via pupserver.
 =item Default (no subcommand)
 
 Runs the YapiServer API server. Config lib_paths are added to @INC
-automatically.
+automatically. With --watch, also forks a spiderpup file watcher that
+recompiles pages/recipes on changes. Requires www_dir and webroot_dir
+in config. Spiderpup sources are expected at www_dir/spiderpup (or
+override with spiderpup_dir in config).
 
 =item init [directory]
 

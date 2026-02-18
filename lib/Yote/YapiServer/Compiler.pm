@@ -40,18 +40,20 @@ sub compile {
         for my $yaml (@defs) {
             my $type = $yaml->{type} // 'app';
 
-            my $output;
+            my @outputs;  # list of [package, content] pairs
             if ($type eq 'app') {
-                $output = compile_app($yaml);
+                @outputs = compile_app($yaml);
             } elsif ($type eq 'object') {
-                $output = compile_object($yaml);
+                @outputs = ( [$yaml->{package}, compile_object($yaml)] );
             } elsif ($type eq 'server') {
-                $output = compile_server($yaml);
+                @outputs = ( [$yaml->{package}, compile_server($yaml)] );
             } else {
                 die "Unknown type '$type' in $file\n";
             }
 
-            write_output($yaml->{package}, $output, $outdir);
+            for my $pair (@outputs) {
+                write_output($pair->[0], $pair->[1], $outdir);
+            }
         }
     }
 
@@ -81,6 +83,14 @@ sub compile_app {
         push @out, "";
         for my $mod (@{$yaml->{uses}}) {
             push @out, "use $mod;";
+        }
+    }
+
+    # Use nested object packages so their tables get created
+    if ($yaml->{objects}) {
+        push @out, "";
+        for my $obj_name (sort keys %{$yaml->{objects}}) {
+            push @out, "use ${pkg}::${obj_name};";
         }
     }
 
@@ -236,24 +246,22 @@ sub compile_app {
     push @out, "";
     push @out, "1;";
 
-    # Nested objects
+    push @out, "";
+    push @out, "__END__";
+
+    my @outputs = ( [$pkg, join("\n", @out) . "\n"] );
+
+    # Nested objects - each gets its own file
     if ($yaml->{objects}) {
         for my $obj_name (sort keys %{$yaml->{objects}}) {
             my $obj_def = $yaml->{objects}{$obj_name};
             my $obj_pkg = "${pkg}::${obj_name}";
-            push @out, "";
-            push @out, "#" . "=" x 70;
-            push @out, "# $obj_name model";
-            push @out, "#" . "=" x 70;
-            push @out, "";
-            push @out, compile_nested_object($obj_pkg, $obj_def, $pkg);
+            my $obj_content = compile_nested_object($obj_pkg, $obj_def, $pkg);
+            push @outputs, [$obj_pkg, $obj_content . "\n"];
         }
     }
 
-    push @out, "";
-    push @out, "__END__";
-
-    return join("\n", @out) . "\n";
+    return @outputs;
 }
 
 #======================================================================
@@ -480,6 +488,9 @@ sub compile_nested_object {
 
     push @out, "";
     push @out, "1;";
+
+    push @out, "";
+    push @out, "__END__";
 
     return join("\n", @out);
 }
