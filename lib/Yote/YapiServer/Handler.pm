@@ -4,6 +4,7 @@ use strict;
 use warnings;
 
 use JSON::PP;
+use Scalar::Util qw(looks_like_number);
 use Time::HiRes qw(time);
 use Data::Dumper;
 use Yote::YapiServer::Site;
@@ -484,7 +485,12 @@ sub serialize_value {
         return "r$obj_id";
     }
 
-    # Scalar — prefix with 'v' to distinguish from references
+    # Numeric scalar — emit as JSON number so it round-trips as a number
+    # (not a truthy string like "0"). Strings get 'v' prefix to avoid
+    # collision with 'r'-prefixed references.
+    if (looks_like_number($value)) {
+        return $value + 0;
+    }
     return "v$value";
 }
 

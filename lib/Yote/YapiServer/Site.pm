@@ -176,6 +176,7 @@ sub login {
     return 0, "invalid credentials" unless $user;
     return 0, "invalid credentials"
         unless $user->verify_password($password);
+    return 0, "account locked" if $user->get_status;
 
     # Create session
     my $token = Yote::YapiServer::Session->generate_token();
