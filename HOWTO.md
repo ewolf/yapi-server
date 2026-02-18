@@ -113,7 +113,7 @@ objects:
     cols:
       text: VARCHAR(500)
       owner: '*Yote::YapiServer::User'
-      done: TINYINT DEFAULT 0
+      done: BOOLEAN DEFAULT 0
       created: TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 
     field_access:
@@ -150,10 +150,10 @@ Columns use Yote::SQLObjectStore type syntax:
 ```yaml
 cols:
   name: VARCHAR(125)                          # simple scalar
-  count: INT DEFAULT 0                        # integer with default
+  count: INTEGER DEFAULT 0                     # integer with default
   items: '*ARRAY_*::Item'                     # array of objects (relative ref)
   owner: '*Yote::YapiServer::User'             # reference to object (absolute)
-  settings: '*HASH<64>_Text'                  # hash of key => text
+  settings: '*HASH<64>_TEXT'                   # hash of key => text
 ```
 
 The `*::` prefix is shorthand for the current app's package. In a `Yote::YapiServer::App::Todo` app, `*::Item` expands to `*Yote::YapiServer::App::Todo::Item`.
@@ -330,7 +330,45 @@ our %INSTALLED_APPS = (
 );
 ```
 
-## 7. Client-Side Usage
+## 7. App Versioning
+
+Apps are versioned. Each app class has a class-level version number, and the server stores multiple versions of the same app side by side.
+
+### Setting the Version
+
+Override the `$app_version` package variable in your app class:
+
+```perl
+package Yote::YapiServer::App::Todo;
+use base 'Yote::YapiServer::App::Base';
+
+our $app_version = 2;  # default is 1
+```
+
+In YAML, use the `vars` key:
+
+```yaml
+type: app
+package: Yote::YapiServer::App::Todo
+
+vars:
+  app_version: 2
+```
+
+### How It Works
+
+The Site stores apps as a nested hash: `app_name => { version => app_object }`. When the server starts, `init()` checks each installed app's version. If that version doesn't exist yet, a new app object is created alongside any existing versions.
+
+When a client connects to an app, the latest (highest) version is used by default. A specific version can be requested:
+
+```perl
+my $app = $site->get_app('todo');      # latest version
+my $app = $site->get_app('todo', 1);   # specific version
+```
+
+This means you can deploy a new version of an app while the old version's data remains accessible.
+
+## 8. Client-Side Usage
 
 Include `yapi-provider.js` in your page and use the `AppProvider` class.
 
@@ -424,7 +462,7 @@ max_file_size: 5000000    # 5MB (default)
 
 Supported MIME types: `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/svg+xml`, `application/pdf`, `text/plain`, `text/csv`, `application/json`.
 
-## 8. Authentication
+## 9. Authentication
 
 ### Creating an Account
 
@@ -474,7 +512,7 @@ await provider.logout();
 
 The token persists in `localStorage` across page reloads. On page load, if a token exists, include it with your connect call and the server will restore the session.
 
-## 9. Custom Serialization
+## 10. Custom Serialization
 
 The `BaseObj` superclass provides a default `to_client_hash` that filters fields by `field_access` rules. Override it in `subs:` to control what data the client receives:
 
@@ -484,7 +522,7 @@ objects:
     cols:
       owner: '*Yote::YapiServer::User'
       sections: '*ARRAY_*::Section'
-      completed: TINYINT DEFAULT 0
+      completed: BOOLEAN DEFAULT 0
 
     subs:
       to_client_hash: |
@@ -508,7 +546,7 @@ objects:
 
 Return **only data fields** -- no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking. Objects returned as values (like `owner` above) are automatically serialized into the flat `objects` map and replaced with `r_obj_ID` references.
 
-## 10. Package Variables
+## 11. Package Variables
 
 Use `vars` for package-level constants that methods can reference:
 
@@ -531,7 +569,7 @@ methods:
 
 These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
 
-## 11. Walkthrough: The Example App
+## 12. Walkthrough: The Example App
 
 The built-in example app (`yaml/example.yaml`) is a simple message board.
 

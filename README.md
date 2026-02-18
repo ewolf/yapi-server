@@ -25,7 +25,7 @@ AppProvider                          yapi.pl
      ▼                                       └─ serialize result
   App proxy object
     ├─ publicVars                     Site.pm (root DB object)
-    └─ method stubs                     ├─ app registry
+    └─ method stubs                     ├─ versioned app registry
                                         ├─ user management
                                         └─ session/token validation
 ```
@@ -39,7 +39,7 @@ yapi.pl                     Entry point (API + page server, compile, pages)
 lib/
   Yote/YapiServer.pm        HTTP server (socket, fork, HTTP parsing)
   Yote/YapiServer/
-    Site.pm                  Root DB object, app registry, user management
+    Site.pm                  Root DB object, versioned app registry, user management
     Handler.pm               JSON request dispatch, auth, serialization
     Session.pm               Token management, object capability tracking
     User.pm                  User model with field visibility

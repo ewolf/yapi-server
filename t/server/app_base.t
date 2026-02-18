@@ -165,6 +165,37 @@ subtest 'public_vars - returns class public vars' => sub {
 };
 
 #----------------------------------------------------------------------
+# Version tests
+#----------------------------------------------------------------------
+
+subtest 'version - App::Base returns default version 1' => sub {
+    my $version = Yote::YapiServer::App::Base->version();
+    is($version, 1, 'App::Base default version is 1');
+};
+
+subtest 'version - subclass can override version' => sub {
+    {
+        package VersionedApp;
+        use base 'Yote::YapiServer::App::Base';
+        our $app_version = 3;
+    }
+
+    my $version = VersionedApp->version();
+    is($version, 3, 'subclass returns overridden version');
+};
+
+subtest 'version - works on instances too' => sub {
+    {
+        package VersionedApp2;
+        use base 'Yote::YapiServer::App::Base';
+        our $app_version = 5;
+    }
+
+    my $app = VersionedApp2->new();
+    is($app->version(), 5, 'version works on instance');
+};
+
+#----------------------------------------------------------------------
 # Ownership tests
 #----------------------------------------------------------------------
 

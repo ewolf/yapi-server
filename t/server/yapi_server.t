@@ -88,16 +88,23 @@ BEGIN {
     package Yote::YapiServer::App::Base;
     our @ISA = ('Yote::SQLObjectStore::BaseObj');
     our %METHODS = ();
+    our $app_version = 1;
     sub _init {
         my $self = shift;
         $self->{_data}{owner} = $self;
         return $self;
+    }
+    sub version {
+        my $class = ref($_[0]) || $_[0];
+        no strict 'refs';
+        return ${"${class}::app_version"} // 1;
     }
     $INC{'Yote/YapiServer/App/Base.pm'} = 1;
 
     # Mock Example App
     package Yote::YapiServer::App::Example;
     our @ISA = ('Yote::YapiServer::App::Base');
+    our $app_version = 1;
     $INC{'Yote/YapiServer/App/Example.pm'} = 1;
 }
 
@@ -202,26 +209,47 @@ sub create_context {
 # Initialization tests
 #----------------------------------------------------------------------
 
-subtest 'init - creates apps hash' => sub {
+subtest 'init - creates versioned apps structure' => sub {
     my ($store, $root) = setup();
 
     $root->init();
 
-    is(ref($root->get_apps), 'HASH', 'apps is a hash');
+    my $apps = $root->get_apps;
+    is(ref($apps), 'HASH', 'apps is a hash');
+
+    # Check nested structure: app_name => { version => app_object }
+    my $version_hash = $apps->{example};
+    is(ref($version_hash), 'HASH', 'example entry is a version hash');
+
+    my $version = Yote::YapiServer::App::Example->version;
+    ok(defined $version_hash->{$version}, "app object exists at version $version");
+    isa_ok($version_hash->{$version}, 'Yote::YapiServer::App::Example');
 };
 
 #----------------------------------------------------------------------
 # App access tests
 #----------------------------------------------------------------------
 
-subtest 'get_app - returns app from path' => sub {
+subtest 'get_app - returns latest version by name' => sub {
     my ($store, $root) = setup();
 
-    my $app = Yote::YapiServer::App::Example->new(id => 100);
-    $store->set_path('app', 'example', $app);
+    my $app_v1 = Yote::YapiServer::App::Example->new(id => 100, store => $store);
+    my $app_v2 = Yote::YapiServer::App::Example->new(id => 101, store => $store);
+    $root->{_data}{apps}{example} = { 1 => $app_v1, 2 => $app_v2 };
 
     my $result = $root->get_app('example');
-    is($result, $app, 'returns correct app');
+    is($result, $app_v2, 'returns latest (highest) version');
+};
+
+subtest 'get_app - returns specific version' => sub {
+    my ($store, $root) = setup();
+
+    my $app_v1 = Yote::YapiServer::App::Example->new(id => 100, store => $store);
+    my $app_v2 = Yote::YapiServer::App::Example->new(id => 101, store => $store);
+    $root->{_data}{apps}{example} = { 1 => $app_v1, 2 => $app_v2 };
+
+    my $result = $root->get_app('example', 1);
+    is($result, $app_v1, 'returns version 1 when requested');
 };
 
 subtest 'get_app - returns undef for unknown app' => sub {
