@@ -1,0 +1,37 @@
+rename yapi.pl to yapi and make it executable
+
+yapi --init=/var/www
+  * creates the following directories under /var/www:
+     config
+     data
+     lib
+     spiderpup/pages
+     spiderpup/recipes
+     webroot
+     webroot/js
+     yapi/apps
+     yapi/modules
+  * copies spiderpup.js to webroot/js/
+  * copies yapi-provider.js to webroot/js/
+  * creates starter config/yapi.yaml
+  * creates starter yapi/site.yaml
+  * creates starter spiderpup/pages/index.yaml
+
+yapi --compile=/var/www
+  * expects /var/www to be structured like the skeleton
+  * compiles yapi yaml files (yapi/) to perl modules in lib/
+  * compiles spiderpup yaml files (spiderpup/) to webroot/
+
+yapi --watch=/var/www
+  * same as --compile but watches for changes and recompiles
+
+yapi --help
+  * prints usage instructions
+
+yapi
+  * with no flags, prints usage instructions
+
+yapi --start=/var/www
+  * starts both the page server and the API server
+  * reads config from /var/www/config/yapi.yaml
+  * optional: --yapi-port=5001 --www-port=5000 (override config)
