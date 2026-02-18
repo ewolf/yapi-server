@@ -1,30 +1,29 @@
 # HOWTO: Building Apps with yapi-server
 
-Apps are defined in YAML and compiled to Perl with `yapi.pl compile`. The YAML captures the structure -- columns, methods, access rules, serialization -- and the compiler generates the boilerplate Perl modules.
+YAML files define both the front-end and back-end of a yote application. Spiderpup YAML compiles into HTML and JavaScript pages. Yapi YAML compiles into Perl modules -- persistent model classes backed by a database, with client-callable methods, access control, and automatic serialization. Together, a set of YAML files becomes a full web application.
 
 ## 1. Setting Up a Project
-
-Scaffold a new project directory:
 
 ```bash
 perl yapi.pl init myproject
 cd myproject
 ```
 
-This creates the standard layout with starter files:
+This creates the standard layout:
 
 - `config/yapi.yaml` — database and server configuration
 - `data/` — SQLite database files
-- `webroot/js/` — `spiderpup.js` and `yapi-provider.js` (copied from repos)
-- `spiderpup/pages/index.yaml` — starter page
-- `yapi/site.yaml` — server definition (inherits `Yote::YapiServer::Site`)
-- `yapi/apps/` — put app YAML definitions here
-- `yapi/modules/` — put object YAML definitions here
-- `lib/` — compiled Perl modules go here
+- `webroot/js/` — `spiderpup.js` and `yapi-provider.js`
+- `spiderpup/pages/` — page YAML definitions (compiled to HTML/JS)
+- `spiderpup/recipes/` — reusable component YAMLs
+- `yapi/site.yaml` — server definition
+- `yapi/apps/` — app YAML definitions (compiled to Perl)
+- `yapi/modules/` — object YAML definitions (compiled to Perl)
+- `lib/` — compiled Perl modules
 
 ## 2. Configuration
 
-The starter `config/yapi.yaml` configures the database and upload limits:
+`config/yapi.yaml` configures the database and upload limits:
 
 ```yaml
 db:
@@ -46,20 +45,20 @@ db:
 perl yapi.pl
 ```
 
-The server loads `config/yapi.yaml`, starts both the API server (port 5001) and the page server (port 5000) by default. Configure with command-line options:
+This starts both the API server (port 5001) and the page server (port 5000). Override with flags:
 
 ```bash
 perl yapi.pl --port 3000 --www-port 4000 --config path/to/yapi.yaml
 ```
 
-On first run, the server initializes the database, creates tables for all registered app classes, and starts listening for connections.
+On first run, the server initializes the database and creates tables for all registered app classes.
 
 ## 4. Creating an App
 
-Create a YAML file with `type: app`. Here's a complete todo-list app:
+A YAML file with `type: app` defines persistent model classes with client-callable methods. Here's a complete todo-list app:
 
 ```yaml
-# yaml/todo.yaml
+# yapi/apps/todo.yaml
 type: app
 package: Yote::YapiServer::App::Todo
 
@@ -124,25 +123,25 @@ objects:
       created: public
 ```
 
-The base class auto-generates `to_client_hash` from the `field_access` rules, so Item doesn't need to define one. The Handler's `serialize_value()` takes care of flattening objects into the `objects` map, adding class metadata, and exposing objects to the session.
+Compiling this produces a Perl module with two classes: `Todo` (the app) and `Todo::Item` (a nested model). Both are persistent -- backed by auto-generated database tables -- and serialize themselves to clients according to their `field_access` rules.
 
-### YAML App Reference
+### YAML Reference
 
 | Key | Description |
 |-----|-------------|
 | `type` | `app`, `object`, or `server` |
 | `package` | Full Perl package name for the generated class |
-| `base` | Base class (default: `Yote::YapiServer::App::Base`) |
+| `base` | Base class (default: `Yote::YapiServer::App::Base` for apps, `Yote::YapiServer::BaseObj` for objects) |
 | `uses` | List of extra Perl modules to `use` |
 | `public_vars` | Key-value pairs sent to the client on `connect` |
 | `vars` | Package-level `our` scalar variables |
-| `cols` | Database column definitions (merged with base) |
-| `field_access` | Field visibility rules for serialization |
-| `methods` | Client-callable methods with access level, `files`, and code |
+| `cols` | Database column definitions (merged with base for apps) |
+| `field_access` | Field visibility rules for client serialization |
+| `methods` | Client-callable methods with access level, `files` flag, and code |
 | `methods_public` | Shorthand for methods with `access: public` |
 | `methods_auth` | Shorthand for methods with `access: auth` |
 | `subs` | Internal utility methods (not exposed to clients) |
-| `objects` | Nested object/model definitions |
+| `objects` | Nested model definitions (compiled as sub-packages) |
 
 ### Column Types
 
@@ -157,7 +156,7 @@ cols:
   settings: '*HASH<64>_Text'                  # hash of key => text
 ```
 
-The `*::` prefix is shorthand for the current app's package. So in a `Yote::YapiServer::App::Todo` app, `*::Item` expands to `*Yote::YapiServer::App::Todo::Item`.
+The `*::` prefix is shorthand for the current app's package. In a `Yote::YapiServer::App::Todo` app, `*::Item` expands to `*Yote::YapiServer::App::Todo::Item`.
 
 ### Access Levels
 
@@ -180,7 +179,7 @@ methods:
 
 ### Method Shorthand Keys
 
-Instead of repeating `access: public` or `access: auth` on every method, you can group methods under `methods_public` or `methods_auth`. The `methods` key still works for other access levels or when you need compound access rules. All three can be used together.
+Group methods by access level using `methods_public` and `methods_auth` instead of repeating `access:` on each:
 
 ```yaml
 methods_public:
@@ -209,7 +208,7 @@ methods:
       return 1, { cleared => 1 };
 ```
 
-Methods under `methods_public` get `access: public`, methods under `methods_auth` get `access: auth`. You can still override `access` on individual methods within those sections if needed.
+All three keys can be used together. `methods_public` implies `access: public`, `methods_auth` implies `access: auth`.
 
 ### Field Access (shorthand and hash forms)
 
@@ -229,12 +228,12 @@ field_access:
 
 ### Method Signature
 
-Every method body receives the same arguments and must return a two-value list: `1, $result` for success or `0, $error_message` for failure:
+Every method receives the same arguments and must return a two-value list -- `1, $result` for success or `0, $error_message` for failure:
 
 ```yaml
 code: |
   my ($self, $args, $session) = @_;
-  # $self    - the app or object instance
+  # $self    - the app or object instance (persistent)
   # $args    - hashref of arguments from the client
   # $session - current Session (undef for public methods without a token)
 
@@ -243,11 +242,11 @@ code: |
   return 1, "Hello, $args->{name}!";
 ```
 
-On success, the second value is serialized and sent as `resp`. On failure, the error string is sent as `{ ok: 0, error: "..." }`. The client-facing response format is the same either way — only the `ok` flag changes.
+On success, the result is serialized and sent as `resp`. On failure, the error string is sent as `{ ok: 0, error: "..." }`.
 
 ### Nested Objects
 
-Define related models in the `objects` section. They are compiled as sub-packages of the app:
+Define related models in `objects:`. They are compiled as sub-packages of the app, each with their own database table:
 
 ```yaml
 objects:
@@ -261,11 +260,11 @@ objects:
       text: public
 ```
 
-The compiler auto-generates `to_client_hash` from `field_access` rules. To override it, define a custom one in `subs:`.
+The `BaseObj` superclass provides a default `to_client_hash` that serializes fields according to `field_access` rules. Override it in `subs:` for custom behavior.
 
 ### Ownership
 
-Apps are their own owners (`get_owner` returns `$self`). Nested objects should include an `owner` column for authorization. Name the column `owner` and AUTOLOAD provides `get_owner()` automatically:
+Apps are their own owners (`get_owner` returns `$self`). Nested objects should include an `owner` column for authorization -- AUTOLOAD provides `get_owner()` automatically:
 
 ```yaml
 objects:
@@ -277,17 +276,27 @@ objects:
 
 The `owner_only` access level uses `get_owner()` to check if the calling user owns the object.
 
-## 5. Compiling YAML to Perl
+## 5. Compiling
 
 ```bash
-# Compile a single file
-perl yapi.pl compile yaml/todo.yaml lib/
+# Compile a single YAML to a Perl module
+perl yapi.pl compile yapi/apps/todo.yaml lib/
 
 # Compile an entire directory
-perl yapi.pl compile yaml/ lib/
+perl yapi.pl compile yapi/ lib/
 ```
 
-This generates `.pm` files under the output directory, matching the package path. For the todo example above, it produces `lib/Yote/YapiServer/App/Todo.pm` containing the app class and nested `Todo::Item` package.
+This generates `.pm` files matching the package path. For the todo example, it produces `lib/Yote/YapiServer/App/Todo.pm` containing both the `Todo` app class and the nested `Todo::Item` model.
+
+Spiderpup pages are compiled separately:
+
+```bash
+# Compile all pages to HTML/JS
+perl yapi.pl pages
+
+# Watch for changes and recompile automatically
+perl yapi.pl pages --watch
+```
 
 ## 6. Registering Your App
 
@@ -296,7 +305,7 @@ This generates `.pm` files under the output directory, matching the package path
 Create a server YAML to register your apps:
 
 ```yaml
-# yaml/myserver.yaml
+# yapi/site.yaml
 type: server
 package: MyProject::Site
 base: Yote::YapiServer::Site
@@ -308,24 +317,11 @@ apps:
   todo: Yote::YapiServer::App::Todo
 ```
 
-Compile it and pass the generated class as `root_package` when starting the server:
-
-```perl
-# myserver.pl
-my $server = Yote::YapiServer->new(
-    port         => 5001,
-    data_dir     => 'data',
-    root_package => 'MyProject::Site',
-    lib_paths    => ['lib'],
-);
-$server->run;
-```
-
-The server YAML inherits the base Site's `%INSTALLED_APPS`, so built-in apps like `example` remain available alongside your new ones.
+The server YAML inherits the base Site's `%INSTALLED_APPS`, so built-in apps remain available alongside your new ones.
 
 ### Direct Registration (no server YAML)
 
-Alternatively, add your app directly to `%INSTALLED_APPS` in `lib/Yote/YapiServer/Site.pm`:
+Add your app directly to `%INSTALLED_APPS` in `lib/Yote/YapiServer/Site.pm`:
 
 ```perl
 our %INSTALLED_APPS = (
@@ -349,11 +345,9 @@ console.log(app.appName);     // "Todo List"
 console.log(app.appVersion);  // "1.0.0"
 ```
 
-The `connect()` call returns a proxy object with method stubs for all methods the current user is allowed to call. The available methods update based on login state -- reconnect after login to get authenticated method stubs.
+`connect()` returns a proxy object with method stubs for all methods the current user is allowed to call. Reconnect after login to get authenticated method stubs.
 
 ### Calling Methods
-
-Method stubs are async functions that send the RPC call and return the result:
 
 ```javascript
 // Public method -- works without login
@@ -363,9 +357,11 @@ const items = await app.listItems();
 const newItem = await app.addItem({ text: 'Buy groceries' });
 ```
 
+Arguments are automatically encoded with v/r/f prefixes before sending (see Argument Encoding below). You pass plain JavaScript values.
+
 ### Working with Returned Objects
 
-The server returns a flat response with objects deduplicated in an `objects` map. The `AppProvider` automatically resolves object references, so returned objects have `_objId`, `_class`, data fields, and a `_call()` method:
+Returned objects have `_objId`, `_class`, data fields, and method stubs:
 
 ```javascript
 const item = await app.addItem({ text: 'Buy groceries' });
@@ -378,27 +374,26 @@ console.log(item.text);     // "Buy groceries"
 await item._call('toggleDone');
 ```
 
-When passing objects as arguments, the provider automatically encodes them as `r`-prefixed references:
+When passing objects as arguments, just pass the object directly -- the provider encodes the reference automatically:
 
 ```javascript
-// Objects are automatically encoded — just pass the object directly
 await app.removeItem({ item: item });
 ```
 
 ### Argument Encoding
 
-Method arguments use v/r/f prefixes to distinguish value types. The `AppProvider` handles encoding automatically — you pass plain JavaScript values and they're prefixed before sending:
+Method call arguments use v/r/f prefixes to distinguish value types. The `AppProvider` handles this automatically:
 
-- **Scalars** → `"v"` prefix: `"Hello"` becomes `"vHello"`, `42` becomes `"v42"`
-- **Object references** → `"r"` prefix: an object with `_objId: "_obj_42"` becomes `"r_obj_42"`
-- **Files** → `"f"` prefix: encoded via `provider.fileArg()` (see File Uploads below)
-- **Arrays and objects** → containers; values inside are recursively encoded
+- **Scalars** get a `v` prefix: `"Hello"` becomes `"vHello"`, `42` becomes `"v42"`
+- **Object references** get an `r` prefix: an object with `_objId: "_obj_42"` becomes `"r_obj_42"`
+- **Files** get an `f` prefix: encoded via `provider.fileArg()` (see below)
+- **Arrays and objects** are containers -- their leaf values are recursively encoded
 
 This mirrors the response format where `v` marks values and `r` marks object references.
 
 ### File Uploads
 
-Methods that accept file uploads must declare `files: true` in their YAML definition:
+Methods that accept file uploads must declare `files: true` in YAML:
 
 ```yaml
 methods_auth:
@@ -481,7 +476,7 @@ The token persists in `localStorage` across page reloads. On page load, if a tok
 
 ## 9. Custom Serialization
 
-For nested objects, define `to_client_hash` to control what data fields the client receives. Return **only data fields** — no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking:
+The `BaseObj` superclass provides a default `to_client_hash` that filters fields by `field_access` rules. Override it in `subs:` to control what data the client receives:
 
 ```yaml
 objects:
@@ -511,9 +506,7 @@ objects:
         return \%result;
 ```
 
-Raw objects returned as values (like `owner` or `sections` above) are automatically serialized by the Handler into the flat `objects` map and replaced with `r_obj_ID` references. Scalar values are prefixed with `v` (e.g., `"vHello"`) to distinguish them from object references.
-
-If no `to_client_hash` is provided, the compiler generates one automatically using the `field_access` rules.
+Return **only data fields** -- no `_objId`, `_class`, or `expose_object`. The Handler handles all metadata and session tracking. Objects returned as values (like `owner` above) are automatically serialized into the flat `objects` map and replaced with `r_obj_ID` references.
 
 ## 10. Package Variables
 
@@ -540,7 +533,7 @@ These compile to `our $SECTIONS_TO_COMPLETE = 5;` etc. at the package level.
 
 ## 11. Walkthrough: The Example App
 
-The built-in example app (`yaml/example.yaml`) is a simple message board. Here's the full workflow:
+The built-in example app (`yaml/example.yaml`) is a simple message board.
 
 **Compile and start:**
 ```bash
@@ -564,7 +557,7 @@ const stats = await app.getStats();
 await provider.login({ handle: 'alice', password: 'secret123' });
 
 const msg = await app.postMessage({ text: 'Hello everyone!' });
-// => { _objId: "_obj_42", _class: "Message", text: "Hello everyone!", author: { _objId: "_obj_5", ... } }
+// => { _objId: "_obj_42", _class: "Message", text: "Hello everyone!", ... }
 
 const { messages, total } = await app.getMessages({ limit: 10, offset: 0 });
 
