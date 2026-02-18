@@ -7,6 +7,7 @@ use YAML;
 use File::Path qw(make_path);
 use File::Basename;
 use File::Find;
+use Yote::YapiServer::YapiDef;
 
 #======================================================================
 # Public API
@@ -15,34 +16,43 @@ use File::Find;
 sub compile {
     my ($input, $outdir) = @_;
 
-    my @yaml_files;
+    my @files;
     if (-d $input) {
-        find(sub { push @yaml_files, $File::Find::name if /\.ya?ml$/ }, $input);
+        find(sub { push @files, $File::Find::name if /\.(ya?ml|ydef)$/ }, $input);
     } elsif (-f $input) {
-        @yaml_files = ($input);
+        @files = ($input);
     } else {
         die "Input not found: $input\n";
     }
 
-    die "No YAML files found\n" unless @yaml_files;
+    die "No definition files found\n" unless @files;
 
-    for my $file (@yaml_files) {
+    for my $file (@files) {
         print "Compiling $file...\n";
-        my $yaml = YAML::LoadFile($file);
-        my $type = $yaml->{type} // 'app';
 
-        my $output;
-        if ($type eq 'app') {
-            $output = compile_app($yaml);
-        } elsif ($type eq 'object') {
-            $output = compile_object($yaml);
-        } elsif ($type eq 'server') {
-            $output = compile_server($yaml);
+        my @defs;
+        if ($file =~ /\.ydef$/) {
+            @defs = @{ Yote::YapiServer::YapiDef::parse_file($file) };
         } else {
-            die "Unknown type '$type' in $file\n";
+            @defs = (YAML::LoadFile($file));
         }
 
-        write_output($yaml->{package}, $output, $outdir);
+        for my $yaml (@defs) {
+            my $type = $yaml->{type} // 'app';
+
+            my $output;
+            if ($type eq 'app') {
+                $output = compile_app($yaml);
+            } elsif ($type eq 'object') {
+                $output = compile_object($yaml);
+            } elsif ($type eq 'server') {
+                $output = compile_server($yaml);
+            } else {
+                die "Unknown type '$type' in $file\n";
+            }
+
+            write_output($yaml->{package}, $output, $outdir);
+        }
     }
 
     print "Done.\n";
