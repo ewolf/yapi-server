@@ -917,13 +917,39 @@ subtest 'serialize_value - nested objects in hash' => sub {
 
     my $ctx = { objects => {}, classes => {} };
     my $result = Yote::YapiServer::Handler->serialize_value(
-        { user => $user, count => 5 },
+        { user => $user, count => 5, label => '7' },
         $ctx, $session, $user
     );
 
     is($result->{user}, 'r_obj_' . $user->id, 'object replaced with r-prefixed ID in hash');
-    is($result->{count}, 'v5', 'scalar gets v prefix');
+    is($result->{count}, 5, 'numeric scalar passes through as JSON number');
+    ok(!ref $result->{count} && "$result->{count}" eq '5', 'numeric scalar is numeric');
+    is($result->{label}, 'v7', 'numeric-looking string still gets v prefix');
     ok($ctx->{objects}{'_obj_' . $user->id}, 'object accumulated in context');
+};
+
+subtest 'serialize_value - numeric vs string scalars' => sub {
+    # Regression: is_admin = 0 was being emitted as the string "v0" which
+    # round-tripped to truthy "0" in JS. Numbers must emit as JSON numbers,
+    # strings (including numeric-looking strings) must keep the v prefix.
+    my ($store) = setup_store();
+    my $user = $store->new_obj('Yote::YapiServer::User', handle => 'scalartest');
+    my $session = $store->new_obj('Yote::YapiServer::Session', token => 'scalar_token');
+
+    my $ctx = { objects => {}, classes => {} };
+    my $zero      = Yote::YapiServer::Handler->serialize_value(0,     $ctx, $session, $user);
+    my $one       = Yote::YapiServer::Handler->serialize_value(1,     $ctx, $session, $user);
+    my $float     = Yote::YapiServer::Handler->serialize_value(3.14,  $ctx, $session, $user);
+    my $str_zero  = Yote::YapiServer::Handler->serialize_value('0',   $ctx, $session, $user);
+    my $str_ver   = Yote::YapiServer::Handler->serialize_value('1.0', $ctx, $session, $user);
+    my $str_name  = Yote::YapiServer::Handler->serialize_value('hi',  $ctx, $session, $user);
+
+    is($zero,     0,      'numeric 0 stays numeric');
+    is($one,      1,      'numeric 1 stays numeric');
+    is($float,    3.14,   'numeric float stays numeric');
+    is($str_zero, 'v0',   'string "0" gets v prefix');
+    is($str_ver,  'v1.0', 'numeric-looking version string gets v prefix');
+    is($str_name, 'vhi',  'plain string gets v prefix');
 };
 
 subtest 'serialize_value - array of objects' => sub {

@@ -4,9 +4,18 @@ use strict;
 use warnings;
 
 use JSON::PP;
-use Scalar::Util qw(looks_like_number);
+use B ();
 use Time::HiRes qw(time);
 use Data::Dumper;
+
+# Detect whether a scalar's SV holds a numeric (not a numeric-looking
+# string). Declared literals `0` / `1.5` have IOK/NOK set without POK;
+# `'0'` / `'1.5'` have POK set. This is what JSON encoders use too.
+sub _is_numeric_sv {
+    my ($v) = @_;
+    my $flags = B::svref_2object(\$v)->FLAGS;
+    return (($flags & (B::SVf_IOK | B::SVf_NOK)) && !($flags & B::SVf_POK));
+}
 use Yote::YapiServer::Site;
 use Yote::YapiServer::Session;
 use Yote::YapiServer::File;
@@ -485,10 +494,11 @@ sub serialize_value {
         return "r$obj_id";
     }
 
-    # Numeric scalar — emit as JSON number so it round-trips as a number
-    # (not a truthy string like "0"). Strings get 'v' prefix to avoid
-    # collision with 'r'-prefixed references.
-    if (looks_like_number($value)) {
+    # Numeric scalar (declared as a number) — emit as JSON number so it
+    # round-trips as a number, not a truthy string like "0". Strings
+    # (including numeric-looking strings like version '1.0') get the
+    # 'v' prefix to disambiguate from 'r'-prefixed references.
+    if (_is_numeric_sv($value)) {
         return $value + 0;
     }
     return "v$value";

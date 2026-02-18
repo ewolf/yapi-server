@@ -287,6 +287,43 @@ subtest 'login - unknown user' => sub {
     like($err, qr/invalid credentials/);
 };
 
+subtest 'login - locked account blocked' => sub {
+    my ($store, $root) = fresh_store();
+    my $ctx = make_context();
+
+    $root->createUser({
+        handle   => 'lockme',
+        password => 'secret123',
+    }, $ctx);
+
+    # Unlocked: login succeeds
+    my ($ok, $user, $meta) = $root->login({
+        handle   => 'lockme',
+        password => 'secret123',
+    }, $ctx);
+    is($ok, 1, 'login succeeds while status is 0');
+
+    # Lock the account and try again
+    $user->set_status(1);
+    $store->save;
+
+    my ($ok2, $err) = $root->login({
+        handle   => 'lockme',
+        password => 'secret123',
+    }, $ctx);
+    is($ok2, 0, 'login fails when locked');
+    like($err, qr/account locked/, 'error mentions locked');
+
+    # Unlock restores access
+    $user->set_status(0);
+    $store->save;
+    my ($ok3) = $root->login({
+        handle   => 'lockme',
+        password => 'secret123',
+    }, $ctx);
+    is($ok3, 1, 'login succeeds again once unlocked');
+};
+
 #----------------------------------------------------------------------
 # logout
 #----------------------------------------------------------------------
