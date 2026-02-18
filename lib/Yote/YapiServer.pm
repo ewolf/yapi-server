@@ -3,6 +3,8 @@ package Yote::YapiServer;
 use strict;
 use warnings;
 
+our $VERSION = '0.01';
+
 use IO::Socket::INET;
 use File::Spec;
 
@@ -160,6 +162,7 @@ sub run {
             eval {
                 $self->handle_request($conn, $child_store, $endpoint);
             };
+
             warn "Error: $@" if $@;
 
             $conn->close;
@@ -250,8 +253,7 @@ sub handle_request {
         last unless $more;
         $body .= $more;
     }
-
-    print "[YAPI] $ip: $body\n";
+    #print "[YAPI] $ip: $body\n";
 
     # Process request
     my $result = Yote::YapiServer::Handler->handle(
@@ -260,7 +262,7 @@ sub handle_request {
         ip_address => $ip,
     );
 
-    print "[YAPI] Response: $result\n\n";
+    #print "[YAPI] Response: $result\n\n";
 
     # Send response
     my $response = "HTTP/1.1 200 OK\r\n";

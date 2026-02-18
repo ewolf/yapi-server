@@ -13,8 +13,11 @@ use Yote::YapiServer::App::Base;
 
 # Database column definitions
 our %cols = (
-    created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-    apps    => '*HASH<64>_*HASH<16>_*',  # app_name => { version => App object }
+    created        => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+    apps           => '*HASH<64>_*HASH<16>_*',              # app_name => { version => App object }
+    users          => '*HASH<125>_*Yote::YapiServer::User',  # handle => User
+    users_by_email => '*HASH<125>_*Yote::YapiServer::User',  # email => User
+    sessions       => '*HASH<128>_*Yote::YapiServer::Session', # token => Session
 );
 
 # Installed applications - add your apps here
@@ -117,9 +120,6 @@ sub createUser {
     return 0, "invalid email format"
         if $email && $email !~ /^[^@]+@[^@]+\.[^@]+$/;
 
-    # Lock for atomic check-and-create
-    $store->lock('/create_account');
-
     eval {
         # Check handle uniqueness
         if ($store->fetch_path('users', lc($handle))) {
@@ -146,8 +146,6 @@ sub createUser {
 
         $store->save;
     };
-
-    $store->unlock('/create_account');
 
     if ($@) {
         chomp(my $error = $@);

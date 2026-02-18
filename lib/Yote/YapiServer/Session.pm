@@ -2,7 +2,7 @@ package Yote::YapiServer::Session;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::YapiServer::BaseObj';
 
 use Digest::MD5;
 use Time::Piece;

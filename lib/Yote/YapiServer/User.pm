@@ -52,6 +52,8 @@ sub to_client_hash {
     my $is_owner = $viewer && $viewer->id eq $self->id;
     my $is_admin = $viewer && $viewer->get_is_admin;
 
+    my $cols = $self->cols;
+
     for my $field (keys %$field_access) {
         my $rule = $field_access->{$field};
 
@@ -59,8 +61,9 @@ sub to_client_hash {
         next if $rule->{owner_only} && !$is_owner && !$is_admin;
         next if $rule->{admin_only} && !$is_admin;
 
-        my $getter = "get_$field";
-        $result{$field} = $self->$getter if $self->can($getter);
+        # Use get() directly — AUTOLOAD-generated getters aren't seen by can()
+        next unless exists $cols->{$field};
+        $result{$field} = $self->get($field);
     }
 
     return \%result;

@@ -5,7 +5,7 @@ use warnings;
 
 use JSON::PP;
 use Time::HiRes qw(time);
-
+use Data::Dumper;
 use Yote::YapiServer::Site;
 use Yote::YapiServer::Session;
 use Yote::YapiServer::File;
@@ -13,6 +13,7 @@ use Yote::YapiServer::File;
 # Config vars — set by YapiServer during startup
 our $max_file_size = 5_000_000;   # 5MB default
 our $webroot_dir   = 'www/webroot';
+our $debug_mode    = 1;
 
 # Rate limit tracking (in-memory, resets on server restart)
 our %rate_limits;  # { ip => { endpoint => { count => N, window_start => T } } }
@@ -51,38 +52,37 @@ sub handle {
         request    => $request,
     };
 
-    # Validate token if provided
-    my $root = $store->fetch_root // $store->new_obj('Yote::YapiServer::Site');
-    $root->init;
-
-    my $session;
-    my $user;
-    if ($token) {
-        $session = $root->validateToken($token);
-        if ($session) {
-            $user = $session->get_user;
-            $context->{session} = $session;
-            $context->{user} = $user;
-        }
-    }
-
-    # Create anonymous session if none exists so exposed objects can be tracked
-    if (!$session) {
-        my $new_token = Yote::YapiServer::Session->generate_token();
-        my $expires = Yote::YapiServer::Session->calculate_expiry();
-        $session = $store->new_obj('Yote::YapiServer::Session',
-            token      => $new_token,
-            expires    => $expires,
-            ip_address => $ip_address,
-        );
-        $session->touch;
-        $store->set_path('sessions', $new_token, $session);
-        $context->{session} = $session;
-    }
-
-    # Handle actions
+    # Wrap entire request handling so uncaught errors return JSON, not HTTP 500
     my ($succ, $res, $extra);
+    my ($root, $session, $user);
     eval {
+        # Validate token if provided
+        $root = $store->fetch_root // $store->new_obj('Yote::YapiServer::Site');
+        $root->init;
+        if ($token) {
+            $session = $root->validateToken($token);
+            if ($session) {
+                $user = $session->get_user;
+                $context->{session} = $session;
+                $context->{user} = $user;
+            }
+        }
+
+        # Create anonymous session if none exists so exposed objects can be tracked
+        if (!$session) {
+            my $new_token = Yote::YapiServer::Session->generate_token();
+            my $expires = Yote::YapiServer::Session->calculate_expiry();
+            $session = $store->new_obj('Yote::YapiServer::Session',
+                token      => $new_token,
+                expires    => $expires,
+                ip_address => $ip_address,
+            );
+            $session->touch;
+            $store->set_path('sessions', $new_token, $session);
+            $context->{session} = $session;
+        }
+
+        # Handle actions
         if ($action eq 'connect') {
             ($succ, $res, $extra) = $class->handle_connect($root, $app, $session, $user);
         }
@@ -111,7 +111,8 @@ sub handle {
     if ($@) {
         chomp(my $error = $@);
         $class->log_error($context, $error);
-        return $class->error_response("server error");
+        my $msg = $debug_mode ? $error : "server error";
+        return $class->error_response($msg);
     }
 
     if (!$succ) {
@@ -441,8 +442,11 @@ sub serialize_value {
     if (ref($value) && $value->can('to_client_hash')) {
         my $obj_id = "_obj_" . $value->id;
 
-        # Dedup: skip objects already in ctx
+        # Dedup: skip objects already in ctx (or being serialized)
         unless ($ctx->{objects}{$obj_id}) {
+            # Reserve slot to break circular references (e.g. User->File->User)
+            $ctx->{objects}{$obj_id} = 1;
+
             # Get the class name
             my $client_class;
             if ($value->can('_client_class_name')) {

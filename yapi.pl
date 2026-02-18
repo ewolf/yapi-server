@@ -22,7 +22,6 @@ use lib File::Spec->catdir(dirname(__FILE__), '..', 'spiderpup', 'lib');
 # --- Options ---
 my $port      = $ENV{YAPI_PORT} || 5001;
 my $data_dir  = '';
-my $www_port  = 5000;
 my $base_path = '';
 my $watch_mode     = 0;
 my $watch_interval = 5;
@@ -66,22 +65,27 @@ elsif ($subcommand eq 'init') {
 }
 elsif ($subcommand eq '') {
     my $config_file = '';
-    # Default: dual-server mode
+    my $port_given = 0;
     GetOptions(
         'config=s'    => \$config_file,
-        'port=i'      => \$port,
+        'port=i'      => sub { $port = $_[1]; $port_given = 1 },
         'data-dir=s'  => \$data_dir,
-        'www-port=i'  => \$www_port,
-        'base-path=s' => \$base_path,
-    ) or die "Usage: $0 [--config FILE] [--port PORT] [--data-dir PATH] [--www-port PORT] [--base-path PATH]\n";
+    ) or die "Usage: $0 [--config FILE] [--port PORT] [--data-dir PATH]\n";
 
     # Load config file (look for config/yapi.yaml by default)
+    my $config_explicit = $config_file ne '';
     $config_file ||= 'config/yapi.yaml' if -f 'config/yapi.yaml';
     my $config = {};
-    if ($config_file && -f $config_file) {
-        $config = YAML::LoadFile($config_file);
-        print "Loaded config from $config_file\n";
+    if ($config_file) {
+        die "Config file not found: $config_file\n" if $config_explicit && ! -f $config_file;
+        if (-f $config_file) {
+            $config = YAML::LoadFile($config_file);
+            print "Loaded config from $config_file\n";
+        }
     }
+
+    # Config port used unless CLI --port was explicitly given
+    $port = $config->{port} if $config->{port} && !$port_given;
 
     # Build db config: CLI --data-dir overrides config, which overrides default
     my $db = $config->{db} // {};
@@ -102,39 +106,17 @@ elsif ($subcommand eq '') {
         }
     }
 
-    require Yote::Spiderpup;
+    # Pidfile: stop any existing server on the same port before starting
+    my $pidfile = File::Spec->catfile(File::Spec->tmpdir(), "yapi-${port}.pid");
+    stop_existing_server($pidfile);
+    write_pidfile($pidfile);
+
+    # Clean up pidfile on exit
+    $SIG{TERM} = sub { unlink $pidfile; exit 0 };
+    $SIG{INT}  = sub { unlink $pidfile; exit 0 };
+    END { unlink $pidfile if defined $pidfile && -f $pidfile && ($$ == (read_pidfile($pidfile) // 0)) }
+
     require Yote::YapiServer;
-
-    # www_dir: config overrides default (sibling spiderpup project)
-    my $www_dir = $config->{www_dir}
-        ? File::Spec->rel2abs($config->{www_dir})
-        : File::Spec->catdir($sp_dir, 'www');
-
-    # webroot_dir: project's webroot for compiled output and static serving
-    my $webroot_dir = $config->{webroot_dir}
-        ? File::Spec->rel2abs($config->{webroot_dir})
-        : undef;
-
-    # Fork: child runs spiderpup page server, parent runs yapi server
-    my $pid = fork();
-    die "Fork failed: $!\n" unless defined $pid;
-
-    if ($pid == 0) {
-        # Child: page server
-        my $sp = Yote::Spiderpup->new(
-            www_dir     => $www_dir,
-            base_path   => $base_path,
-            ($webroot_dir ? (webroot_dir => $webroot_dir) : ()),
-        );
-        $sp->run_server($www_port);
-        exit 0;
-    }
-
-    # Parent: API server
-    # Reap child if it dies
-    $SIG{CHLD} = sub { waitpid($pid, 0) };
-
-    print "Page server forked (PID $pid) on port $www_port\n";
 
     my $server = Yote::YapiServer->new(
         port          => $port,
@@ -142,15 +124,62 @@ elsif ($subcommand eq '') {
         root_package  => $config->{root_package},
         max_file_size => $config->{max_file_size},
         webroot_dir   => $config->{webroot_dir},
+        debug         => ($config->{mode} // '') eq 'debug',
         lib_paths     => [
             File::Spec->catdir($script_dir, 'lib'),
             @project_libs,
         ],
     );
+    print "Yapi server starting on port $port (pidfile: $pidfile)\n";
     $server->run;
 }
 else {
     die "Unknown subcommand '$subcommand'.\nUsage: $0 [init|compile|pages] [OPTIONS]\n";
+}
+
+sub read_pidfile {
+    my ($pidfile) = @_;
+    return unless -f $pidfile;
+    open my $fh, '<', $pidfile or return;
+    my $pid = <$fh>;
+    close $fh;
+    chomp $pid if defined $pid;
+    return ($pid && $pid =~ /^\d+$/) ? $pid : undef;
+}
+
+sub write_pidfile {
+    my ($pidfile) = @_;
+    open my $fh, '>', $pidfile or die "Cannot write pidfile $pidfile: $!\n";
+    print $fh $$;
+    close $fh;
+}
+
+sub stop_existing_server {
+    my ($pidfile) = @_;
+    my $old_pid = read_pidfile($pidfile);
+    return unless $old_pid;
+
+    # Check if process is still running
+    if (kill 0, $old_pid) {
+        print "Stopping existing yapi server (PID $old_pid)...\n";
+        kill 'TERM', $old_pid;
+
+        # Wait up to 5 seconds for it to exit
+        for (1..10) {
+            last unless kill 0, $old_pid;
+            select(undef, undef, undef, 0.5);
+        }
+
+        if (kill 0, $old_pid) {
+            warn "Warning: old server (PID $old_pid) did not stop, sending KILL\n";
+            kill 'KILL', $old_pid;
+            select(undef, undef, undef, 0.5);
+        }
+
+        print "Previous server stopped.\n";
+    }
+
+    unlink $pidfile;
 }
 
 sub init_project {
@@ -238,6 +267,9 @@ YAML
     unless (-f $config_yaml) {
         open my $fh, '>', $config_yaml or die "Cannot create $config_yaml: $!\n";
         print $fh <<'YAML';
+# Server mode: debug returns stack traces in error responses
+# mode: debug
+
 # Database configuration
 db:
   type: SQLite            # SQLite or MariaDB
@@ -265,13 +297,13 @@ __END__
 
 =head1 NAME
 
-yapi.pl - Unified entry point for Yote API server and Spiderpup page server
+yapi.pl - Yote API server entry point
 
 =head1 SYNOPSIS
 
-    # Start both API and page servers
-    perl yapi.pl
-    perl yapi.pl --port 5001 --www-port 5000
+    # Start API server
+    perl yapi.pl --config config/yapi.yaml
+    perl yapi.pl --port 5001
 
     # Scaffold a new project
     perl yapi.pl init myproject
@@ -288,20 +320,21 @@ yapi.pl - Unified entry point for Yote API server and Spiderpup page server
 
 =head1 DESCRIPTION
 
-A unified entry point that replaces yapiserver.pl and
-bin/compile-yaml.pl. Provides four modes:
+Entry point for the Yote API server with project scaffolding and
+compilation tools. Spiderpup page serving and watching should be run
+separately via pupserver.
 
 =over
+
+=item Default (no subcommand)
+
+Runs the YapiServer API server. Config lib_paths are added to @INC
+automatically.
 
 =item init [directory]
 
 Scaffolds a new project directory with the standard layout and
 starter files.
-
-=item Default (no subcommand)
-
-Forks a child for the Spiderpup page server and runs the YapiServer
-API server in the parent process.
 
 =item compile
 
