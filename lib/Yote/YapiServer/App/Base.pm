@@ -5,14 +5,17 @@ use warnings;
 use base 'Yote::YapiServer::BaseObj';
 
 # Database column definitions - subclasses can add more
-# when app_version changes 
 our %cols = (
     app_name    => 'VARCHAR(64)',
     created     => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
     description => 'VARCHAR(64)',
     settings    => '*HASH<64>_Text',
-    app_version => 'INT',
+    app_version => 'INTEGER',
 );
+
+# Class-level app version. Subclasses override this to
+# indicate a new version of their app schema/logic.
+our $app_version = 1;
 
 # Method access control - subclasses should override
 # Format: method_name => { public => 1, auth => 1, owner_only => 1, admin_only => 1 }
@@ -37,6 +40,14 @@ sub public_vars {
     my $class = ref($self) || $self;
     no strict 'refs';
     return \%{"${class}::PUBLIC_VARS"};
+}
+
+# Returns the class-level app version (from $app_version package variable).
+# Subclasses override $app_version to bump their version.
+sub version {
+    my $class = ref($_[0]) || $_[0];
+    no strict 'refs';
+    return ${"${class}::app_version"} // 1;
 }
 
 #----------------------------------------------------------------------

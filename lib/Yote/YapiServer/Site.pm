@@ -14,7 +14,7 @@ use Yote::YapiServer::App::Base;
 # Database column definitions
 our %cols = (
     created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-    apps    => '*HASH<64>_*',   # app_name => App object
+    apps    => '*HASH<64>_*HASH<16>_*',  # app_name => { version => App object }
 );
 
 # Installed applications - add your apps here
@@ -40,18 +40,30 @@ sub installed_apps {
 sub init {
     my ($self) = @_;
     my $store = $self->store;
-    my $apps = $self->installed_apps;
+    my $installed = $self->installed_apps;
+    my $apps = $self->get_apps;
 
-    # Initialize installed apps
-    for my $app_name (keys %$apps) {
-        unless ($store->fetch_path('apps', $app_name)) {
-            my $app_class = $apps->{$app_name};
-            eval "require $app_class";
-            die "Failed to load $app_class: $@" if $@;
+    for my $app_name (keys %$installed) {
+        my $app_class = $installed->{$app_name};
+        eval "require $app_class";
+        die "Failed to load $app_class: $@" if $@;
 
-            my $app = $store->new_obj($app_class, app_name => $app_name);
-            $self->get_apps->{$app_name} = $app;
-            $store->set_path('apps', $app_name, $app);
+        my $version = $app_class->version;
+
+        # get or create the version hash for this app name
+        my $version_hash = $apps->{$app_name};
+        unless ($version_hash) {
+            $version_hash = $store->new_hash('*HASH<16>_*');
+            $apps->{$app_name} = $version_hash;
+        }
+
+        # create the app object if this version doesn't exist yet
+        unless ($version_hash->{$version}) {
+            my $app = $store->new_obj($app_class,
+                app_name    => $app_name,
+                app_version => $version,
+            );
+            $version_hash->{$version} = $app;
         }
     }
 
@@ -64,8 +76,18 @@ sub init {
 #----------------------------------------------------------------------
 
 sub get_app {
-    my ($self, $app_name) = @_;
-    return $self->store->fetch_path('apps', $app_name);
+    my ($self, $app_name, $version) = @_;
+    my $version_hash = $self->get_apps->{$app_name};
+    return unless $version_hash;
+
+    if (defined $version) {
+        return $version_hash->{$version};
+    }
+
+    # default to latest (highest) version
+    my @versions = sort { $b <=> $a } keys %$version_hash;
+    return $version_hash->{$versions[0]} if @versions;
+    return;
 }
 
 sub list_apps {
@@ -257,9 +279,10 @@ Add applications to the %INSTALLED_APPS hash:
 
 Initializes the server, creating any apps that don't exist in the database.
 
-=head2 get_app($app_name)
+=head2 get_app($app_name, $version)
 
-Returns the app object for the given name.
+Returns the app object for the given name. If $version is omitted,
+returns the latest (highest) version.
 
 =head2 createUser(\%args, \%context)
 
