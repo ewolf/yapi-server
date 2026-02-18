@@ -2,7 +2,7 @@ package Yote::YapiServer::App::Base;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::YapiServer::BaseObj';
 
 # Database column definitions - subclasses can add more
 our %cols = (
@@ -26,24 +26,10 @@ our %FIELD_ACCESS = (
 our %PUBLIC_VARS = ();
 
 #----------------------------------------------------------------------
-# Accessors for class data (allows subclass override)
+# App-specific accessor (PUBLIC_VARS is app-only, not in BaseObj)
 #----------------------------------------------------------------------
 
-sub get_methods {
-    my ($self) = @_;
-    my $class = ref($self) || $self;
-    no strict 'refs';
-    return \%{"${class}::METHODS"};
-}
-
-sub get_field_access {
-    my ($self) = @_;
-    my $class = ref($self) || $self;
-    no strict 'refs';
-    return \%{"${class}::FIELD_ACCESS"};
-}
-
-sub get_public_vars {
+sub public_vars {
     my ($self) = @_;
     my $class = ref($self) || $self;
     no strict 'refs';
@@ -57,7 +43,7 @@ sub get_public_vars {
 sub authorize_method {
     my ($self, $method, $session, $user) = @_;
 
-    my $methods = $self->get_methods;
+    my $methods = $self->method_defs;
     my $method_def = $methods->{$method};
 
     return (0, "unknown method: $method") unless $method_def;
@@ -87,7 +73,7 @@ sub authorize_object_method {
     return (0, "object not accessible") unless $session->can_access($target_obj);
 
     # Get method definition from the target object's class
-    my $methods = $target_obj->get_methods;
+    my $methods = $target_obj->method_defs;
     my $method_def = $methods->{$method};
 
     return (0, "unknown method: $method") unless $method_def;
@@ -126,52 +112,13 @@ sub _init {
 }
 
 #----------------------------------------------------------------------
-# Serialization
-#----------------------------------------------------------------------
-
-sub to_client_hash {
-    my ($self, $session, $viewer) = @_;
-
-    my %result;
-
-    my $field_access = $self->get_field_access;
-    my $is_owner = $viewer && $self->can('get_owner') &&
-                   $self->get_owner && $self->get_owner->id eq $viewer->id;
-    my $is_admin = $viewer && $viewer->get_is_admin;
-
-    for my $field (keys %$field_access) {
-        my $rule = $field_access->{$field};
-
-        next if $rule->{never};
-        next if $rule->{owner_only} && !$is_owner && !$is_admin;
-        next if $rule->{admin_only} && !$is_admin;
-
-        my $getter = "get_$field";
-        if ($self->can($getter)) {
-            $result{$field} = $self->$getter;
-        }
-    }
-
-    return \%result;
-}
-
-sub _client_class_name {
-    my ($self) = @_;
-    my $class = ref($self) || $self;
-    # Convert Yote::YapiServer::App::Example to Example
-    $class =~ s/^Yote::YapiServer::App:://;
-    $class =~ s/^Yote::YapiServer:://;
-    return $class;
-}
-
-#----------------------------------------------------------------------
 # Connection metadata (what client receives on connect)
 #----------------------------------------------------------------------
 
-sub get_connect_info_methods {
+sub connect_info_methods {
     my ($self, $session, $user) = @_;
 
-    my $methods = $self->get_methods;
+    my $methods = $self->method_defs;
     my @available_methods;
 
     for my $method (sort keys %$methods) {
@@ -208,8 +155,9 @@ Yote::YapiServer::App::Base - Base class for Yapi applications
 
 =head1 DESCRIPTION
 
-Provides the foundation for building Spiderpup server-side applications.
-Handles method authorization, object serialization, and capability tracking.
+Provides the foundation for building yapi server-side applications.
+Handles method authorization and capability tracking.
+Inherits serialization from Yote::YapiServer::BaseObj.
 
 =head1 SUBCLASSING
 
@@ -233,7 +181,7 @@ Handles method authorization, object serialization, and capability tracking.
 
     sub hello {
         my ($self, $args, $session) = @_;
-        return "Hello, " . ($args->{name} // "World") . "!";
+        return 1, "Hello, " . ($args->{name} // "World") . "!";
     }
 
 =cut

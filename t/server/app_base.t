@@ -23,6 +23,52 @@ BEGIN {
 
     $INC{'Yote/SQLObjectStore/BaseObj.pm'} = 1;
 
+    # Mock BaseObj (App::Base inherits from this)
+    package Yote::YapiServer::BaseObj;
+    our @ISA = ('Yote::SQLObjectStore::BaseObj');
+
+    sub field_access {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::FIELD_ACCESS"};
+    }
+
+    sub method_defs {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::METHODS"};
+    }
+
+    sub _client_class_name {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        $class =~ s/^Yote::YapiServer::App:://;
+        $class =~ s/^Yote::YapiServer:://;
+        return $class;
+    }
+
+    sub to_client_hash {
+        my ($self, $session, $viewer) = @_;
+        my %result;
+        my $field_access = $self->field_access;
+        my $is_owner = $viewer && $self->can('get_owner') &&
+                       $self->get_owner && $self->get_owner->id eq $viewer->id;
+        my $is_admin = $viewer && $viewer->get_is_admin;
+        for my $field (keys %$field_access) {
+            my $rule = $field_access->{$field};
+            next if $rule->{never};
+            next if $rule->{owner_only} && !$is_owner && !$is_admin;
+            next if $rule->{admin_only} && !$is_admin;
+            my $getter = "get_$field";
+            $result{$field} = $self->$getter if $self->can($getter);
+        }
+        return \%result;
+    }
+
+    $INC{'Yote/YapiServer/BaseObj.pm'} = 1;
+
     # Mock Session
     package Yote::YapiServer::Session;
     sub new { bless { exposed => {} }, shift }
@@ -87,9 +133,9 @@ package main;
 # Class data accessor tests
 #----------------------------------------------------------------------
 
-subtest 'get_methods - returns class methods hash' => sub {
+subtest 'method_defs - returns class methods hash' => sub {
     my $app = TestApp->new();
-    my $methods = $app->get_methods();
+    my $methods = $app->method_defs();
 
     is(ref($methods), 'HASH', 'returns hashref');
     ok($methods->{publicMethod}{public}, 'publicMethod is public');
@@ -98,9 +144,9 @@ subtest 'get_methods - returns class methods hash' => sub {
     ok($methods->{adminMethod}{admin_only}, 'adminMethod is admin_only');
 };
 
-subtest 'get_field_access - returns class field access hash' => sub {
+subtest 'field_access - returns class field access hash' => sub {
     my $app = TestApp->new();
-    my $access = $app->get_field_access();
+    my $access = $app->field_access();
 
     is(ref($access), 'HASH', 'returns hashref');
     ok($access->{app_name}{public}, 'app_name is public');
@@ -109,9 +155,9 @@ subtest 'get_field_access - returns class field access hash' => sub {
     ok($access->{status}{admin_only}, 'status is admin_only');
 };
 
-subtest 'get_public_vars - returns class public vars' => sub {
+subtest 'public_vars - returns class public vars' => sub {
     my $app = TestApp->new();
-    my $vars = $app->get_public_vars();
+    my $vars = $app->public_vars();
 
     is(ref($vars), 'HASH', 'returns hashref');
     is($vars->{appVersion}, '1.0.0', 'appVersion is correct');
@@ -357,51 +403,51 @@ subtest 'to_client_hash - does not expose object to session' => sub {
 };
 
 #----------------------------------------------------------------------
-# get_connect_info_methods tests
+# connect_info_methods tests
 #----------------------------------------------------------------------
 
-subtest 'get_connect_info_methods - includes public methods' => sub {
+subtest 'connect_info_methods - includes public methods' => sub {
     my $app = TestApp->new(id => 601);
 
-    my $methods = $app->get_connect_info_methods(undef, undef);
+    my $methods = $app->connect_info_methods(undef, undef);
 
     ok(grep { $_ eq 'publicMethod' } @$methods, 'public method included');
 };
 
-subtest 'get_connect_info_methods - excludes auth methods for anonymous' => sub {
+subtest 'connect_info_methods - excludes auth methods for anonymous' => sub {
     my $app = TestApp->new(id => 602);
 
-    my $methods = $app->get_connect_info_methods(undef, undef);
+    my $methods = $app->connect_info_methods(undef, undef);
 
     ok(!grep { $_ eq 'authMethod' } @$methods, 'auth method excluded for anonymous');
 };
 
-subtest 'get_connect_info_methods - includes auth methods for logged in user' => sub {
+subtest 'connect_info_methods - includes auth methods for logged in user' => sub {
     my $app = TestApp->new(id => 603);
     my $user = Yote::YapiServer::User->new();
 
-    my $methods = $app->get_connect_info_methods(undef, $user);
+    my $methods = $app->connect_info_methods(undef, $user);
 
     ok(grep { $_ eq 'authMethod' } @$methods, 'auth method included for user');
     ok(grep { $_ eq 'ownerMethod' } @$methods, 'owner method included for user');
 };
 
-subtest 'get_connect_info_methods - includes admin methods for admin' => sub {
+subtest 'connect_info_methods - includes admin methods for admin' => sub {
     my $app = TestApp->new(id => 604);
     my $user = Yote::YapiServer::User->new();
     $user->set_is_admin(1);
 
-    my $methods = $app->get_connect_info_methods(undef, $user);
+    my $methods = $app->connect_info_methods(undef, $user);
 
     ok(grep { $_ eq 'adminMethod' } @$methods, 'admin method included for admin');
 };
 
-subtest 'get_connect_info_methods - excludes admin methods for non-admin' => sub {
+subtest 'connect_info_methods - excludes admin methods for non-admin' => sub {
     my $app = TestApp->new(id => 605);
     my $user = Yote::YapiServer::User->new();
     $user->set_is_admin(0);
 
-    my $methods = $app->get_connect_info_methods(undef, $user);
+    my $methods = $app->connect_info_methods(undef, $user);
 
     ok(!grep { $_ eq 'adminMethod' } @$methods, 'admin method excluded for non-admin');
 };

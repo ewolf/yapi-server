@@ -23,6 +23,26 @@ BEGIN {
     }
 
     $INC{'Yote/SQLObjectStore/BaseObj.pm'} = 1;
+
+    # Mock BaseObj (User inherits from this)
+    package Yote::YapiServer::BaseObj;
+    our @ISA = ('Yote::SQLObjectStore::BaseObj');
+
+    sub field_access {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::FIELD_ACCESS"};
+    }
+
+    sub method_defs {
+        my ($self) = @_;
+        my $class = ref($self) || $self;
+        no strict 'refs';
+        return \%{"${class}::METHODS"};
+    }
+
+    $INC{'Yote/YapiServer/BaseObj.pm'} = 1;
 }
 
 use Yote::YapiServer::User;
@@ -92,9 +112,9 @@ subtest 'set_password - email is used in hash computation' => sub {
 # Field access tests
 #----------------------------------------------------------------------
 
-subtest 'get_field_access - returns hash' => sub {
+subtest 'field_access - returns hash' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $access = $user->get_field_access();
+    my $access = $user->field_access();
 
     is(ref($access), 'HASH', 'returns hashref');
     ok(exists $access->{handle}, 'handle field exists');
@@ -102,30 +122,30 @@ subtest 'get_field_access - returns hash' => sub {
     ok(exists $access->{enc_password}, 'enc_password field exists');
 };
 
-subtest 'get_field_access - handle is public' => sub {
+subtest 'field_access - handle is public' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $access = $user->get_field_access();
+    my $access = $user->field_access();
 
     ok($access->{handle}{public}, 'handle is public');
 };
 
-subtest 'get_field_access - email is owner_only' => sub {
+subtest 'field_access - email is owner_only' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $access = $user->get_field_access();
+    my $access = $user->field_access();
 
     ok($access->{email}{owner_only}, 'email is owner_only');
 };
 
-subtest 'get_field_access - enc_password is never' => sub {
+subtest 'field_access - enc_password is never' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $access = $user->get_field_access();
+    my $access = $user->field_access();
 
     ok($access->{enc_password}{never}, 'enc_password is never exposed');
 };
 
-subtest 'get_field_access - is_admin is public' => sub {
+subtest 'field_access - is_admin is public' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $access = $user->get_field_access();
+    my $access = $user->field_access();
 
     ok($access->{is_admin}{public}, 'is_admin is public');
 };
@@ -134,25 +154,25 @@ subtest 'get_field_access - is_admin is public' => sub {
 # Method access tests
 #----------------------------------------------------------------------
 
-subtest 'get_methods - returns hash' => sub {
+subtest 'method_defs - returns hash' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $methods = $user->get_methods();
+    my $methods = $user->method_defs();
 
     is(ref($methods), 'HASH', 'returns hashref');
     ok(exists $methods->{getProfile}, 'getProfile method exists');
     ok(exists $methods->{updateProfile}, 'updateProfile method exists');
 };
 
-subtest 'get_methods - getProfile requires auth' => sub {
+subtest 'method_defs - getProfile requires auth' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $methods = $user->get_methods();
+    my $methods = $user->method_defs();
 
     ok($methods->{getProfile}{auth}, 'getProfile requires auth');
 };
 
-subtest 'get_methods - updateProfile is owner_only' => sub {
+subtest 'method_defs - updateProfile is owner_only' => sub {
     my $user = Yote::YapiServer::User->new();
-    my $methods = $user->get_methods();
+    my $methods = $user->method_defs();
 
     ok($methods->{updateProfile}{auth}, 'updateProfile requires auth');
     ok($methods->{updateProfile}{owner_only}, 'updateProfile is owner_only');
@@ -166,7 +186,8 @@ subtest 'getProfile - returns self' => sub {
     my $user = Yote::YapiServer::User->new();
     $user->set_handle('profileuser');
 
-    my $result = $user->getProfile({}, undef);
+    my ($ok, $result) = $user->getProfile({}, undef);
+    ok($ok, 'getProfile succeeds');
     is($result, $user, 'getProfile returns self');
 };
 
@@ -175,8 +196,9 @@ subtest 'updateProfile - updates allowed fields' => sub {
     $user->set_handle('updateuser');
     $user->set_email('old@email.com');
 
-    my $result = $user->updateProfile({ email => 'new@email.com' }, undef);
+    my ($ok, $result) = $user->updateProfile({ email => 'new@email.com' }, undef);
 
+    ok($ok, 'updateProfile succeeds');
     is($user->get_email(), 'new@email.com', 'email was updated');
     is($result, $user, 'updateProfile returns self');
 };

@@ -117,9 +117,11 @@ elsif ($subcommand eq '') {
     print "Page server forked (PID $pid) on port $www_port\n";
 
     my $server = Yote::YapiServer->new(
-        port      => $port,
-        db        => $db,
-        lib_paths => [
+        port          => $port,
+        db            => $db,
+        max_file_size => $config->{max_file_size},
+        webroot_dir   => $config->{webroot_dir},
+        lib_paths     => [
             File::Spec->catdir($script_dir, 'lib'),
         ],
     );
@@ -223,6 +225,12 @@ db:
   # dbname: myproject
   # username: dbuser
   # password: dbpass
+
+# Maximum file upload size in bytes (default: 5MB)
+# max_file_size: 5000000
+
+# Web root directory for serving files (default: www/webroot)
+# webroot_dir: www/webroot
 YAML
         close $fh;
         print "  created config/yapi.yaml\n";

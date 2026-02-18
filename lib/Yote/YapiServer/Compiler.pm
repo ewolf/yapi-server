@@ -99,42 +99,39 @@ sub compile_app {
             my $def = $yaml->{methods}{$name};
             my $access = $def->{access} // 'auth';
             if (ref $access eq 'HASH') {
-                push @auth, [$name, $access]; # compound access goes with auth
+                push @auth, [$name, $def]; # compound access goes with auth
             } elsif ($access eq 'public') {
-                push @pub, $name;
+                push @pub, [$name, $def];
             } elsif ($access eq 'admin_only') {
-                push @admin, $name;
+                push @admin, [$name, $def];
             } else {
-                push @auth, [$name, $access];
+                push @auth, [$name, $def];
             }
         }
         if (@pub) {
             push @out, "    # Public - no auth required";
-            for my $name (@pub) {
+            for my $item (@pub) {
+                my ($name, $def) = @$item;
                 my $pad = pad_to($name, \@pub, \@auth, \@admin);
-                push @out, "    $name$pad => { public => 1 },";
+                push @out, "    $name$pad => " . method_hash_str($def, 'public') . ",";
             }
             push @out, "" if @auth || @admin;
         }
         if (@auth) {
             push @out, "    # Authenticated users";
             for my $item (@auth) {
-                my ($name, $access) = ref $item eq 'ARRAY' ? @$item : ($item, 'auth');
+                my ($name, $def) = @$item;
                 my $pad = pad_to($name, \@pub, \@auth, \@admin);
-                if (ref $access eq 'HASH') {
-                    my $hash_str = join(', ', map { "$_ => $access->{$_}" } sort keys %$access);
-                    push @out, "    $name$pad => { $hash_str },";
-                } else {
-                    push @out, "    $name$pad => { auth => 1 },";
-                }
+                push @out, "    $name$pad => " . method_hash_str($def, 'auth') . ",";
             }
             push @out, "" if @admin;
         }
         if (@admin) {
             push @out, "    # Admin only";
-            for my $name (@admin) {
+            for my $item (@admin) {
+                my ($name, $def) = @$item;
                 my $pad = pad_to($name, \@pub, \@auth, \@admin);
-                push @out, "    $name$pad => { admin_only => 1 },";
+                push @out, "    $name$pad => " . method_hash_str($def, 'admin_only') . ",";
             }
         }
     }
@@ -256,7 +253,7 @@ sub compile_object {
     my ($yaml) = @_;
     merge_method_shorthands($yaml);
     my $pkg = $yaml->{package};
-    my $base = $yaml->{base} // 'Yote::SQLObjectStore::BaseObj';
+    my $base = $yaml->{base} // 'Yote::YapiServer::BaseObj';
 
     my @out;
 
@@ -307,15 +304,12 @@ sub compile_object {
     if ($yaml->{methods}) {
         for my $name (sort keys %{$yaml->{methods}}) {
             my $def = $yaml->{methods}{$name};
-            my $access = $def->{access} // 'auth';
-            push @out, "    $name => " . format_access_hash($access) . ",";
+            push @out, "    $name => " . method_hash_str($def) . ",";
         }
     }
     push @out, ");";
 
-    push @out, "";
-    push @out, "sub get_field_access { return \\\%FIELD_ACCESS; }";
-    push @out, "sub get_methods { return \\\%METHODS; }";
+    # field_access and method_defs inherited from Yote::YapiServer::BaseObj
 
     # Method implementations
     if ($yaml->{methods}) {
@@ -413,7 +407,7 @@ sub compile_nested_object {
     push @out, "";
     push @out, "use strict;";
     push @out, "use warnings;";
-    push @out, "use base 'Yote::SQLObjectStore::BaseObj';";
+    push @out, "use base 'Yote::YapiServer::BaseObj';";
 
     push @out, "";
     push @out, "our \%cols = (";
@@ -438,36 +432,14 @@ sub compile_nested_object {
     push @out, "";
     push @out, "our \%METHODS = ();";
 
-    push @out, "";
-    push @out, "sub get_field_access { return \\\%FIELD_ACCESS; }";
-    push @out, "sub get_methods { return \\\%METHODS; }";
+    # field_access, method_defs, to_client_hash inherited from Yote::YapiServer::BaseObj
 
     # Auto-generate _client_class_name from object name
     my ($obj_name) = $obj_pkg =~ /::(\w+)$/;
     push @out, "";
     push @out, "sub _client_class_name { return '$obj_name'; }";
 
-    # Auto-generate to_client_hash from field_access (unless custom one in subs)
-    unless ($def->{subs} && $def->{subs}{to_client_hash}) {
-        push @out, "";
-        push @out, "sub to_client_hash {";
-        push @out, "    my (\$self, \$session, \$viewer) = \@_;";
-        push @out, "    my \%result;";
-        push @out, "    my \$field_access = \$self->get_field_access;";
-        push @out, "    my \$is_owner = \$viewer && \$self->can('get_owner') &&";
-        push @out, "                   \$self->get_owner && \$self->get_owner->id eq \$viewer->id;";
-        push @out, "    my \$is_admin = \$viewer && \$viewer->get_is_admin;";
-        push @out, "    for my \$field (keys \%\$field_access) {";
-        push @out, "        my \$rule = \$field_access->{\$field};";
-        push @out, "        next if \$rule->{never};";
-        push @out, "        next if \$rule->{owner_only} && !\$is_owner && !\$is_admin;";
-        push @out, "        next if \$rule->{admin_only} && !\$is_admin;";
-        push @out, "        my \$getter = \"get_\$field\";";
-        push @out, "        \$result{\$field} = \$self->\$getter if \$self->can(\$getter);";
-        push @out, "    }";
-        push @out, "    return \\\%result;";
-        push @out, "}";
-    }
+    # to_client_hash inherited from BaseObj; custom overrides via subs:
 
     # Object-level methods
     if ($def->{methods}) {
@@ -528,6 +500,27 @@ sub expand_col_type {
     # *::Name or *ARRAY_*::Name patterns
     $type =~ s/\*::/\*${parent_pkg}::/g;
     return $type;
+}
+
+# Build method hash string from definition, including files flag
+sub method_hash_str {
+    my ($def, $default_access) = @_;
+    my $access = $def->{access} // $default_access // 'auth';
+    my @parts;
+
+    if (ref $access eq 'HASH') {
+        push @parts, map { "$_ => $access->{$_}" } sort keys %$access;
+    } elsif ($access eq 'public') {
+        push @parts, "public => 1";
+    } elsif ($access eq 'admin_only') {
+        push @parts, "admin_only => 1";
+    } else {
+        push @parts, "auth => 1";
+    }
+
+    push @parts, "files => 1" if $def->{files};
+
+    return "{ " . join(", ", @parts) . " }";
 }
 
 # Format access rule as Perl hash ref

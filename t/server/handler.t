@@ -49,6 +49,24 @@ BEGIN {
         return 0;
     }
     $INC{'Yote/SQLObjectStore/BaseObj.pm'} = 1;
+
+    # Mock BaseObj (intermediate superclass)
+    package Yote::YapiServer::BaseObj;
+    our @ISA = ('Yote::SQLObjectStore::BaseObj');
+    $INC{'Yote/YapiServer/BaseObj.pm'} = 1;
+
+    # Mock File
+    package Yote::YapiServer::File;
+    our @ISA = ('Yote::YapiServer::BaseObj');
+    our %FIELD_ACCESS = (
+        url           => { public => 1 },
+        type          => { public => 1 },
+        size          => { public => 1 },
+        original_name => { owner_only => 1 },
+        file_path     => { never => 1 },
+    );
+    our %METHODS = ();
+    $INC{'Yote/YapiServer/File.pm'} = 1;
 }
 
 our $obj_counter = 0;
@@ -175,8 +193,8 @@ BEGIN {
         return { handle => $self->{_data}{handle} };
     }
     sub _client_class_name { return 'User'; }
-    sub get_methods { return {} }
-    sub get_field_access { return { handle => { public => 1 } } }
+    sub method_defs { return {} }
+    sub field_access { return { handle => { public => 1 } } }
 
     $INC{'Yote/YapiServer/User.pm'} = 1;
 
@@ -187,21 +205,21 @@ BEGIN {
     our %FIELD_ACCESS = ( app_name => { public => 1 } );
     our %PUBLIC_VARS = ();
 
-    sub get_methods {
+    sub method_defs {
         my $self = shift;
         my $class = ref($self) || $self;
         no strict 'refs';
         return \%{"${class}::METHODS"};
     }
 
-    sub get_field_access {
+    sub field_access {
         my $self = shift;
         my $class = ref($self) || $self;
         no strict 'refs';
         return \%{"${class}::FIELD_ACCESS"};
     }
 
-    sub get_public_vars {
+    sub public_vars {
         my $self = shift;
         my $class = ref($self) || $self;
         no strict 'refs';
@@ -210,7 +228,7 @@ BEGIN {
 
     sub authorize_method {
         my ($self, $method, $session, $user) = @_;
-        my $methods = $self->get_methods;
+        my $methods = $self->method_defs;
         return (0, "unknown method: $method") unless $methods->{$method};
         return (1) if $methods->{$method}{public};
         return (0, "authentication required") unless $session && $user;
@@ -224,9 +242,9 @@ BEGIN {
         return $obj->authorize_method($method, $session, $user);
     }
 
-    sub get_connect_info_methods {
+    sub connect_info_methods {
         my ($self, $session, $user) = @_;
-        return [sort keys %{$self->get_methods}];
+        return [sort keys %{$self->method_defs}];
     }
 
     sub _client_class_name {
@@ -472,7 +490,7 @@ subtest 'handle - call public method on app' => sub {
             action => 'call',
             target => 'testapp',
             method => 'hello',
-            args   => { name => 'Bob' },
+            args   => { name => 'vBob' },
         }),
     );
 
@@ -508,7 +526,7 @@ subtest 'handle - call via _app_ target' => sub {
             action => 'call',
             target => '_app_testapp',
             method => 'hello',
-            args   => { name => 'Eve' },
+            args   => { name => 'vEve' },
         }),
     );
 
@@ -573,7 +591,7 @@ subtest 'handle - call method on object by ID' => sub {
             action => 'call',
             target => '_obj_' . $app->id,
             method => 'hello',
-            args   => { name => 'Alice' },
+            args   => { name => 'vAlice' },
             token  => 'obj_token',
         }),
     );
@@ -610,32 +628,40 @@ subtest 'handle - call on non-exposed object denied' => sub {
 # Argument validation tests
 #----------------------------------------------------------------------
 
-subtest 'validate_args - simple values unchanged' => sub {
+subtest 'validate_args - v-prefixed scalar args' => sub {
     my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
-        { name => 'test', count => 42 },
-        undef,
-        undef
+        { name => 'vtest', count => 'v42' },
+        { session => undef, store => undef }
     );
 
     ok($ok, 'validation succeeded');
-    is($result->{name}, 'test', 'string preserved');
-    is($result->{count}, 42, 'number preserved');
+    is($result->{name}, 'test', 'v prefix stripped from string');
+    is($result->{count}, '42', 'v prefix stripped from number');
 };
 
-subtest 'validate_args - object ref without session denied' => sub {
+subtest 'validate_args - unprefixed args rejected' => sub {
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { name => 'test' },
+        { session => undef, store => undef }
+    );
+
+    ok(!$ok, 'validation failed');
+    like($result, qr/invalid argument encoding/, 'error mentions missing prefix');
+};
+
+subtest 'validate_args - r-prefixed object ref without session denied' => sub {
     my $store = MockStore->new();
 
     my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
-        { item => '_obj_123' },
-        undef,
-        $store
+        { item => 'r_obj_123' },
+        { session => undef, store => $store }
     );
 
     ok(!$ok, 'validation failed');
     like($result, qr/access denied/, 'error mentions access denied');
 };
 
-subtest 'validate_args - object ref with access allowed' => sub {
+subtest 'validate_args - r-prefixed object ref with access allowed' => sub {
     my ($store) = setup_store();
     my $obj = $store->new_obj('Yote::YapiServer::App::TestApp', app_name => 'reftest');
 
@@ -643,13 +669,33 @@ subtest 'validate_args - object ref with access allowed' => sub {
     $session->expose_object($obj);
 
     my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
-        { item => '_obj_' . $obj->id },
-        $session,
-        $store
+        { item => 'r_obj_' . $obj->id },
+        { session => $session, store => $store }
     );
 
     ok($ok, 'validation succeeded');
     is($result->{item}->id, $obj->id, 'object reference resolved');
+};
+
+subtest 'validate_args - nested hash and array args' => sub {
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { outer => { inner => 'vdeep' }, list => ['va', 'vb'] },
+        { session => undef, store => undef }
+    );
+
+    ok($ok, 'validation succeeded');
+    is($result->{outer}{inner}, 'deep', 'nested hash v prefix stripped');
+    is_deeply($result->{list}, ['a', 'b'], 'array v prefixes stripped');
+};
+
+subtest 'validate_args - f-prefixed rejected without files flag' => sub {
+    my ($ok, $result) = Yote::YapiServer::Handler->validate_args(
+        { pic => 'ftest.png|data:image/png;base64,iVBOR' },
+        { session => undef, store => undef, allow_files => 0 }
+    );
+
+    ok(!$ok, 'validation failed');
+    like($result, qr/file uploads not allowed/, 'error mentions files not allowed');
 };
 
 #----------------------------------------------------------------------

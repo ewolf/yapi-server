@@ -24,7 +24,7 @@ This creates the standard layout with starter files:
 
 ## 2. Configuration
 
-The starter `config/yapi.yaml` configures the database:
+The starter `config/yapi.yaml` configures the database and upload limits:
 
 ```yaml
 db:
@@ -35,6 +35,9 @@ db:
   # dbname: myproject
   # username: dbuser
   # password: dbpass
+
+# max_file_size: 5000000  # Maximum upload size in bytes (default: 5MB)
+# webroot_dir: www/webroot  # Where uploaded files are stored
 ```
 
 ## 3. Starting the Server
@@ -135,7 +138,7 @@ The base class auto-generates `to_client_hash` from the `field_access` rules, so
 | `vars` | Package-level `our` scalar variables |
 | `cols` | Database column definitions (merged with base) |
 | `field_access` | Field visibility rules for serialization |
-| `methods` | Client-callable methods with access level and code |
+| `methods` | Client-callable methods with access level, `files`, and code |
 | `methods_public` | Shorthand for methods with `access: public` |
 | `methods_auth` | Shorthand for methods with `access: auth` |
 | `subs` | Internal utility methods (not exposed to clients) |
@@ -375,11 +378,56 @@ console.log(item.text);     // "Buy groceries"
 await item._call('toggleDone');
 ```
 
-When passing objects as arguments, send the `_objId` string. The server resolves it to the actual Perl object (and validates that the session has access):
+When passing objects as arguments, the provider automatically encodes them as `r`-prefixed references:
 
 ```javascript
-await app.removeItem({ item: item._objId });
+// Objects are automatically encoded — just pass the object directly
+await app.removeItem({ item: item });
 ```
+
+### Argument Encoding
+
+Method arguments use v/r/f prefixes to distinguish value types. The `AppProvider` handles encoding automatically — you pass plain JavaScript values and they're prefixed before sending:
+
+- **Scalars** → `"v"` prefix: `"Hello"` becomes `"vHello"`, `42` becomes `"v42"`
+- **Object references** → `"r"` prefix: an object with `_objId: "_obj_42"` becomes `"r_obj_42"`
+- **Files** → `"f"` prefix: encoded via `provider.fileArg()` (see File Uploads below)
+- **Arrays and objects** → containers; values inside are recursively encoded
+
+This mirrors the response format where `v` marks values and `r` marks object references.
+
+### File Uploads
+
+Methods that accept file uploads must declare `files: true` in their YAML definition:
+
+```yaml
+methods_auth:
+  uploadAvatar:
+    files: true
+    code: |
+      my ($self, $args, $session) = @_;
+      my $file = $args->{avatar};
+      # $file is a Yote::YapiServer::File object
+      return 1, $file;  # sends url, type, size to client
+```
+
+On the client side, use `provider.fileArg()` to prepare a File for upload:
+
+```javascript
+const fileInput = document.querySelector('input[type="file"]');
+const encoded = await provider.fileArg(fileInput.files[0]);
+await app.uploadAvatar({ avatar: encoded });
+```
+
+Files are stored content-addressed (SHA-256 hash as filename) under `webroot/img/`. The server creates a `File` object with public fields `url`, `type`, `size` and private fields `original_name`, `file_path`.
+
+Configure the maximum file size in `config/yapi.yaml`:
+
+```yaml
+max_file_size: 5000000    # 5MB (default)
+```
+
+Supported MIME types: `image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/svg+xml`, `application/pdf`, `text/plain`, `text/csv`, `application/json`.
 
 ## 8. Authentication
 

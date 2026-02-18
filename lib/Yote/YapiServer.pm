@@ -14,11 +14,13 @@ sub new {
     my ($class, %args) = @_;
     my $db = $args{db} // { type => 'SQLite', data_dir => $args{data_dir} // 'data' };
     return bless {
-        port         => $args{port}         // 5001,
-        db           => $db,
-        root_package => $args{root_package} // 'Yote::YapiServer::Site',
-        lib_paths    => $args{lib_paths}    // [],
-        endpoint     => $args{endpoint}     // '/yapi',
+        port           => $args{port}           // 5001,
+        db             => $db,
+        root_package   => $args{root_package}   // 'Yote::YapiServer::Site',
+        lib_paths      => $args{lib_paths}      // [],
+        endpoint       => $args{endpoint}       // '/yapi',
+        max_file_size  => $args{max_file_size}  // 5_000_000,
+        webroot_dir    => $args{webroot_dir}    // 'www/webroot',
     }, $class;
 }
 
@@ -56,6 +58,10 @@ sub run {
     my $port         = $self->{port};
     my $root_package = $self->{root_package};
     my $endpoint     = $self->{endpoint};
+
+    # Set Handler config
+    $Yote::YapiServer::Handler::max_file_size = $self->{max_file_size};
+    $Yote::YapiServer::Handler::webroot_dir   = $self->{webroot_dir};
 
     print "Initializing database ($self->{db}{type})\n";
 
@@ -179,8 +185,21 @@ sub handle_request {
         return;
     }
 
-    # Handle Content-Length for body
+    # Handle Content-Length for body — reject oversized requests
     my $content_length = $headers{'content-length'} || 0;
+    my $max_body = $self->{max_file_size} * 2;
+    if ($content_length > $max_body) {
+        my $err = '{"ok":0,"error":"request too large"}';
+        my $response = "HTTP/1.1 413 Payload Too Large\r\n";
+        $response .= "Content-Type: application/json\r\n";
+        $response .= "Content-Length: " . length($err) . "\r\n";
+        $response .= join("\r\n", @cors) . "\r\n";
+        $response .= "Connection: close\r\n";
+        $response .= "\r\n";
+        $response .= $err;
+        $conn->send($response);
+        return;
+    }
     while (length($body || '') < $content_length) {
         my $more;
         $conn->recv($more, $content_length - length($body || ''));

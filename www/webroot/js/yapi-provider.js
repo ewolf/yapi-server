@@ -141,7 +141,7 @@ class AppProvider {
             action: 'call',
             target,
             method,
-            args
+            args: this._encodeArgs(args)
         });
 
         if (!result.ok) {
@@ -150,6 +150,62 @@ class AppProvider {
 
         this._ingestResponse(result);
         return this._resolveValue(result.resp);
+    }
+
+    //------------------------------------------------------------------
+    // Argument encoding (v/r/f prefixes for call action)
+    //------------------------------------------------------------------
+
+    _encodeArgs(value) {
+        if (value === null || value === undefined) {
+            return value;
+        }
+
+        // Pre-encoded file arg (from fileArg helper)
+        if (typeof value === 'object' && value._encoded) {
+            return value._encoded;
+        }
+
+        // Object with _objId — reference
+        if (typeof value === 'object' && value._objId) {
+            return 'r' + value._objId;
+        }
+
+        // Array — recurse
+        if (Array.isArray(value)) {
+            return value.map(item => this._encodeArgs(item));
+        }
+
+        // Plain object — recurse values
+        if (typeof value === 'object') {
+            const result = {};
+            for (const [key, val] of Object.entries(value)) {
+                result[key] = this._encodeArgs(val);
+            }
+            return result;
+        }
+
+        // Scalar — v prefix
+        return 'v' + String(value);
+    }
+
+    /**
+     * Prepare a File for upload. Returns an object that _encodeArgs
+     * will pass through as an f-prefixed string.
+     *
+     * Usage:
+     *   const encoded = await provider.fileArg(fileInput.files[0]);
+     *   await app.uploadAvatar({ avatar: encoded });
+     */
+    async fileArg(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+                resolve({ _encoded: 'f' + file.name + '|' + reader.result });
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
     }
 
     //------------------------------------------------------------------

@@ -121,7 +121,7 @@ package Yote::YapiServer::App::Example::Message;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::YapiServer::BaseObj';
 
 our %cols = (
     created => 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
@@ -137,28 +137,7 @@ our %FIELD_ACCESS = (
 
 our %METHODS = ();
 
-sub get_field_access { return \%FIELD_ACCESS; }
-sub get_methods { return \%METHODS; }
-
 sub _client_class_name { return 'Message'; }
-
-sub to_client_hash {
-    my ($self, $session, $viewer) = @_;
-    my %result;
-    my $field_access = $self->get_field_access;
-    my $is_owner = $viewer && $self->can('get_owner') &&
-                   $self->get_owner && $self->get_owner->id eq $viewer->id;
-    my $is_admin = $viewer && $viewer->get_is_admin;
-    for my $field (keys %$field_access) {
-        my $rule = $field_access->{$field};
-        next if $rule->{never};
-        next if $rule->{owner_only} && !$is_owner && !$is_admin;
-        next if $rule->{admin_only} && !$is_admin;
-        my $getter = "get_$field";
-        $result{$field} = $self->$getter if $self->can($getter);
-    }
-    return \%result;
-}
 
 1;
 

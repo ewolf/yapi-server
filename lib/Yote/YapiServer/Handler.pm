@@ -8,6 +8,11 @@ use Time::HiRes qw(time);
 
 use Yote::YapiServer::Site;
 use Yote::YapiServer::Session;
+use Yote::YapiServer::File;
+
+# Config vars — set by YapiServer during startup
+our $max_file_size = 5_000_000;   # 5MB default
+our $webroot_dir   = 'www/webroot';
 
 # Rate limit tracking (in-memory, resets on server restart)
 our %rate_limits;  # { ip => { endpoint => { count => N, window_start => T } } }
@@ -148,8 +153,8 @@ sub handle_connect {
     $session->expose_object($app);
 
     my $app_id = "_app_$app_name";
-    my $methods = $app->get_connect_info_methods($session, $user);
-    my $public_vars = $app->get_public_vars;
+    my $methods = $app->connect_info_methods($session, $user);
+    my $public_vars = $app->public_vars;
 
     my $ctx = { objects => {}, classes => {} };
 
@@ -207,8 +212,23 @@ sub handle_call {
         return 0, "unknown app: $target" unless $target_obj;
     }
 
-    # Validate arguments (check for object references)
-    my ($args_ok, $validated_args) = $class->validate_args($args, $session, $store);
+    # Look up method definition for files flag
+    my $method_def = {};
+    if ($target_obj->can('method_defs')) {
+        my $methods = $target_obj->method_defs;
+        $method_def = $methods->{$method} // {};
+    }
+
+    # Validate arguments with v/r/f prefix dispatch
+    my $opts = {
+        session       => $session,
+        store         => $store,
+        allow_files   => $method_def->{files},
+        max_file_size => $max_file_size,
+        webroot_dir   => $webroot_dir,
+        user          => $user,
+    };
+    my ($args_ok, $validated_args) = $class->validate_args($args, $opts);
     return 0, $validated_args unless $args_ok;
 
     # Authorize method call
@@ -249,52 +269,149 @@ sub handle_call {
 #----------------------------------------------------------------------
 
 sub validate_args {
-    my ($class, $args, $session, $store) = @_;
+    my ($class, $args, $opts) = @_;
 
-    return (1, $args) unless ref $args eq 'HASH';
-
-    my %validated;
-    for my $key (keys %$args) {
-        my $value = $args->{$key};
-
-        if (defined $value && $value =~ /^_obj_(\d+)$/) {
-            my $obj_id = $1;
-
-            # Verify access
-            unless ($session && $session->can_access($obj_id)) {
-                return (0, "access denied to object: $value");
-            }
-
-            # Replace with actual object
-            my $obj = $store->fetch($obj_id);
-            return (0, "object not found: $value") unless $obj;
-
-            $validated{$key} = $obj;
+    # Array — recurse into each element
+    if (ref $args eq 'ARRAY') {
+        my @validated;
+        for my $item (@$args) {
+            my ($ok, $result) = $class->validate_args($item, $opts);
+            return (0, $result) unless $ok;
+            push @validated, $result;
         }
-        elsif (ref $value eq 'HASH') {
-            my ($ok, $result) = $class->validate_args($value, $session, $store);
+        return (1, \@validated);
+    }
+
+    # Hash — recurse into values
+    if (ref $args eq 'HASH') {
+        my %validated;
+        for my $key (keys %$args) {
+            my ($ok, $result) = $class->validate_args($args->{$key}, $opts);
             return (0, $result) unless $ok;
             $validated{$key} = $result;
         }
-        elsif (ref $value eq 'ARRAY') {
-            my @arr;
-            for my $item (@$value) {
-                if (ref $item eq 'HASH') {
-                    my ($ok, $result) = $class->validate_args($item, $session, $store);
-                    return (0, $result) unless $ok;
-                    push @arr, $result;
-                } else {
-                    push @arr, $item;
-                }
-            }
-            $validated{$key} = \@arr;
-        }
-        else {
-            $validated{$key} = $value;
-        }
+        return (1, \%validated);
     }
 
-    return (1, \%validated);
+    # Leaf value — dispatch on v/r/f prefix
+    return (1, undef) unless defined $args;
+
+    # v prefix — scalar value
+    if ($args =~ /^v(.*)$/s) {
+        return (1, $1);
+    }
+
+    # r prefix — object reference
+    if ($args =~ /^r_obj_(\d+)$/) {
+        my $obj_id = $1;
+        my $session = $opts->{session};
+        my $store   = $opts->{store};
+
+        unless ($session && $session->can_access($obj_id)) {
+            return (0, "access denied to object: _obj_$obj_id");
+        }
+
+        my $obj = $store->fetch($obj_id);
+        return (0, "object not found: _obj_$obj_id") unless $obj;
+
+        return (1, $obj);
+    }
+
+    # f prefix — file upload
+    if ($args =~ /^f/) {
+        unless ($opts->{allow_files}) {
+            return (0, "file uploads not allowed for this method");
+        }
+        return $class->process_file_arg($args, $opts);
+    }
+
+    # No valid prefix
+    return (0, "invalid argument encoding: missing v/r/f prefix");
+}
+
+#----------------------------------------------------------------------
+# File upload processing
+#----------------------------------------------------------------------
+
+sub process_file_arg {
+    my ($class, $value, $opts) = @_;
+
+    # Parse: f<original_name>|data:<mime_type>;base64,<encoded_data>
+    unless ($value =~ /^f([^|]*)\|data:([^;]+);base64,(.+)$/s) {
+        return (0, "invalid file format");
+    }
+
+    my $original_name = $1;
+    my $mime_type     = $2;
+    my $encoded_data  = $3;
+
+    # Validate MIME type
+    my $ext = _mime_to_ext($mime_type);
+    return (0, "unsupported file type: $mime_type") unless $ext;
+
+    # Decode base64
+    require MIME::Base64;
+    my $data = MIME::Base64::decode_base64($encoded_data);
+
+    # Check file size
+    my $max_size = $opts->{max_file_size} // 5_000_000;
+    if (length($data) > $max_size) {
+        return (0, "file too large (max " . int($max_size / 1_000_000) . "MB)");
+    }
+
+    # Hash content for filename
+    require Digest::SHA;
+    my $hash   = Digest::SHA::sha256_hex($data);
+    my $prefix = substr($hash, 0, 2);
+    my $filename = "$hash.$ext";
+
+    # Save to webroot/img/<prefix>/
+    my $webroot = $opts->{webroot_dir} // 'www/webroot';
+    my $dir = "$webroot/img/$prefix";
+
+    require File::Path;
+    File::Path::make_path($dir) unless -d $dir;
+
+    my $file_path = "$dir/$filename";
+
+    # Content-addressed dedup — only write if not already present
+    unless (-f $file_path) {
+        open my $fh, '>', $file_path or return (0, "failed to save file");
+        binmode $fh;
+        print $fh $data;
+        close $fh;
+    }
+
+    # Create File object in store
+    my $store = $opts->{store};
+    my $url   = "/img/$prefix/$filename";
+
+    my $file_obj = $store->new_obj('Yote::YapiServer::File',
+        url           => $url,
+        type          => $mime_type,
+        size          => length($data),
+        original_name => $original_name,
+        file_path     => $file_path,
+    );
+    $file_obj->set_owner($opts->{user}) if $opts->{user};
+
+    return (1, $file_obj);
+}
+
+sub _mime_to_ext {
+    my ($mime) = @_;
+    my %map = (
+        'image/jpeg'       => 'jpg',
+        'image/png'        => 'png',
+        'image/gif'        => 'gif',
+        'image/webp'       => 'webp',
+        'image/svg+xml'    => 'svg',
+        'application/pdf'  => 'pdf',
+        'text/plain'       => 'txt',
+        'text/csv'         => 'csv',
+        'application/json' => 'json',
+    );
+    return $map{$mime};
 }
 
 #----------------------------------------------------------------------
@@ -351,8 +468,8 @@ sub serialize_value {
             };
 
             # Add methods to classes (once per class)
-            if (!$ctx->{classes}{$client_class} && $value->can('get_methods')) {
-                my $methods = $value->get_methods;
+            if (!$ctx->{classes}{$client_class} && $value->can('method_defs')) {
+                my $methods = $value->method_defs;
                 $ctx->{classes}{$client_class} = [ sort keys %$methods ];
             }
 
@@ -491,7 +608,7 @@ Handles incoming JSON requests for the Spiderpup server. Provides:
         "app": "appName",                // for connect
         "target": "appName" | "_obj_ID", // for call
         "method": "methodName",          // for call
-        "args": { ... }                  // method arguments
+        "args": { ... }                  // method arguments (v/r/f prefixed)
     }
 
 =head1 RESPONSE FORMAT

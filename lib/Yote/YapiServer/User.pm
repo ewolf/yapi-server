@@ -2,7 +2,7 @@ package Yote::YapiServer::User;
 
 use strict;
 use warnings;
-use base 'Yote::SQLObjectStore::BaseObj';
+use base 'Yote::YapiServer::BaseObj';
 
 use Digest::MD5;
 
@@ -38,17 +38,15 @@ our %METHODS = (
     updateProfile => { auth => 1, owner_only => 1 },
 );
 
-sub get_field_access { return \%FIELD_ACCESS; }
-sub get_methods { return \%METHODS; }
-
-sub _client_class_name { return 'User'; }
+#----------------------------------------------------------------------
+# Override to_client_hash — User is its own owner
+#----------------------------------------------------------------------
 
 sub to_client_hash {
     my ($self, $session, $viewer) = @_;
-
     my %result;
 
-    my $field_access = $self->get_field_access;
+    my $field_access = $self->field_access;
     my $is_owner = $viewer && $viewer->id eq $self->id;
     my $is_admin = $viewer && $viewer->get_is_admin;
 
@@ -60,9 +58,7 @@ sub to_client_hash {
         next if $rule->{admin_only} && !$is_admin;
 
         my $getter = "get_$field";
-        if ($self->can($getter)) {
-            $result{$field} = $self->$getter;
-        }
+        $result{$field} = $self->$getter if $self->can($getter);
     }
 
     return \%result;
@@ -74,14 +70,12 @@ sub to_client_hash {
 
 sub getProfile {
     my ($self, $args, $session) = @_;
-    # Returns self - serialization handles field filtering
-    return $self;
+    return 1, $self;
 }
 
 sub updateProfile {
     my ($self, $args, $session) = @_;
 
-    # Only allow updating certain fields
     my %allowed = map { $_ => 1 } qw(email);
 
     for my $field (keys %$args) {
@@ -91,7 +85,7 @@ sub updateProfile {
         }
     }
 
-    return $self;
+    return 1, $self;
 }
 
 #----------------------------------------------------------------------
@@ -125,15 +119,6 @@ Yote::YapiServer::User - User account model
 =head1 DESCRIPTION
 
 Represents a user account with authentication and profile data.
-Inherits from Yote::SQLObjectStore::Obj for persistence.
-
-=head1 FIELD ACCESS
-
-Fields are filtered when serializing to client based on viewer:
-
-  - public: visible to everyone
-  - owner_only: visible only to the user themselves
-  - admin_only: visible only to admins
-  - never: never sent to client (e.g., passwords)
+Inherits from Yote::YapiServer::BaseObj for persistence and serialization.
 
 =cut

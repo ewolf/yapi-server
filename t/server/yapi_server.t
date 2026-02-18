@@ -80,8 +80,8 @@ BEGIN {
         return { handle => $self->{_data}{handle} };
     }
     sub _client_class_name { return 'User'; }
-    sub get_methods { return {} }
-    sub get_field_access { return { handle => { public => 1 } } }
+    sub method_defs { return {} }
+    sub field_access { return { handle => { public => 1 } } }
     $INC{'Yote/YapiServer/User.pm'} = 1;
 
     # Mock App::Base
