@@ -9,7 +9,7 @@ my $builder = Module::Build->new(
     },
     dist_abstract      => 'Yote API Server - JSON RPC for persistent Perl objects',
     create_makefile_pl => 'traditional',
-    license            => 'perl',
+    license            => 'artistic_2',
     module_name        => 'Yote::YapiServer',
     release_status     => 'stable',
     test_files         => [ glob('t/server/*.t') ],
